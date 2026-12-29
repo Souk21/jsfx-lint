@@ -63,6 +63,7 @@ mod located_ast;
 pub mod location;
 pub mod lsp;
 mod meta;
+mod names;
 #[cfg(test)]
 mod no_panic_tests;
 mod operators;
@@ -73,6 +74,8 @@ mod parser;
 mod preprocessor;
 pub mod program;
 mod rcsubstring;
+#[cfg(test)]
+mod reference_tests;
 mod scopes;
 mod section;
 mod slider_line;

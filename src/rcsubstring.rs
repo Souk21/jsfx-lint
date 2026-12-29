@@ -202,19 +202,4 @@ impl RcSubString {
         }
         Self::empty()
     }
-
-    /// If the identifier starts with `prefix` and a dot, return the suffix with the dot.
-    /// Example:
-    /// ```text
-    ///  "this" => ""
-    ///  "this.a" => ".a"
-    ///  "ref.hello" = ".hello"
-    /// ```
-    pub fn extract_suffix(&self, prefix: &str) -> Option<Self> {
-        if self.to_lower() == prefix.to_ascii_lowercase() {
-            return Some(Self::empty());
-        }
-        self.strip_prefix_case(prefix)
-            .filter(|suffix| suffix.as_str().starts_with('.'))
-    }
 }

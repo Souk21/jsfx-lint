@@ -1,183 +1,140 @@
 use std::rc::Rc;
 
+use uuid::Uuid;
+
+use super::{Depth, Fun, FunCall};
 use crate::{
-    functions::{ArgIndex, FunCall, ParamKind},
-    iterators::dots::Dots,
+    access::var_kind::VarKind,
+    ast::Ast,
     located_ast::LocatedAst,
-    rcsubstring::RcSubString,
+    names::{self, Namespace, RelativeName, Resolution},
     section::Section,
 };
 
-use super::{Depth, Fun, ModifierKind};
-
 impl FunCall {
-    /// Instance reads and writes need to consider the prefix if it exists, else it uses the function name.
-    /// `this` reads (and writes) are instance reads but without suffix.
-    /// Otherwise, returns `Option<(prefix, var_name)>`
-    /// Example:
-    /// ```text
-    ///   function foo() ( this.bar = 1; this = 1; );
-    ///   baz.foo() // writes to baz.bar and baz
-    ///   foo() // writes to foo.bar and foo
-    /// ```
-    pub fn instance_var_to_prefixed(&self, variable_name: &str) -> (RcSubString, String) {
-        let prefix = self.get_prefix();
-        let var_name = format!("{prefix}.{variable_name}");
-        (prefix, var_name)
-    }
-
-    /// Returns the prefix of the function call, if it exists, else the function name.
-    /// Example:
-    /// ```text
-    /// bar.foo() // prefix: bar
-    /// this.foo() // prefix: this
-    /// foo() // prefix: foo
-    /// baz.foo.bar() // prefix: baz.foo
-    /// ```
-    pub fn get_prefix(&self) -> RcSubString {
-        Dots::new(self.accessed_as.as_str()).last().map_or_else(
-            || self.accessed_as.clone(),
-            |last_dot| self.accessed_as.substr(..last_dot),
-        )
-    }
-
     /// Returns the called function name without the prefix (keeping call-site casing)
     pub fn fun_name(&self) -> &str {
         self.prefix.as_ref().map_or_else(
             || self.accessed_as.as_str(),
             |prefix| {
                 self.accessed_as
-                    .as_str()
-                    .strip_prefix(&format!("{prefix}."))
-                    .unwrap_or_else(|| {
-                        unexpected!("{} should start with {prefix}", self.accessed_as);
-                        self.accessed_as.as_str()
-                    })
+                    .get(prefix.len() + ".".len()..)
+                    .unwrap_or_default()
             },
         )
     }
 
-    /// Returns whether the function call is nested and has a prefix
-    /// Useful when checking if accesses from a function needs to be further resolved
-    pub const fn is_nested_and_has_prefix(&self) -> bool {
-        matches!(self.depth, Depth::Nested { .. }) && self.prefix.is_some()
+    /// Whether the name of the call, or its start, is in an `instance()` modifier.
+    /// In this situation:
+    /// ```text
+    /// function bar() (
+    ///     this.inner = 1;
+    /// );
+    /// function foo() instance(bar) (
+    ///     bar();
+    /// );
+    /// object.foo();
+    /// ```
+    /// `bar()` is the same as `this.bar()`, so `object.inner` is set.
+    pub fn matches_instance_arg(&self) -> bool {
+        self.target.namespace == Namespace::This && self.target.alias.is_empty()
     }
 
-    /// Returns all the variables that are accessed when the reference argument is accessed.
-    pub fn ref_arg_to_accessed_as(&self, suffix: &str, arg_index: ArgIndex) -> Option<Vec<String>> {
-        let mut var_names = Vec::new();
-        let called_fun = self.fun.as_ref()?;
-        let arg = called_fun.args.get(arg_index)?;
-        // `None` if there are not enough params
-        let params = self.params.get(arg_index)?;
-        // If arg is "...", access all params with `index >= arg_index`
-        if arg.name.as_str() == "..." {
-            for params in self.params.iter().skip(arg_index) {
-                for param in params {
-                    if let ParamKind::Identifier { name: param_name } = &param.kind {
-                        var_names.push(format!("{param_name}{suffix}"));
-                    }
-                }
-            }
-            return Some(var_names);
-        }
-
-        for param in params {
-            let ParamKind::Identifier { name: param_name } = &param.kind else {
-                // param is a value and not a namespace, and this error was reported earlier
-                continue;
-            };
-            var_names.push(format!("{param_name}{suffix}"));
-        }
-        Some(var_names)
-    }
-
+    /// `parent_fun` is the function that contains the call.
     /// Returns `None` if `id` is not an identifier
-    pub fn start_setup(
+    pub fn new(
         params: &Option<Vec<LocatedAst>>,
         id: &LocatedAst,
         section: &Section,
         init_section: &Option<Section>,
         builtins: &[Rc<Fun>],
-        is_in_fn: bool,
-        uuid: &uuid::Uuid,
+        parent_fun: Option<&Fun>,
+        uuid: &Uuid,
     ) -> Option<Self> {
         let param_count = params.as_ref().map_or(0, Vec::len);
         let Some(name) = id.ast.identifier() else {
             unexpected!("Expected an identifier, got {}", id.ast);
             return None;
         };
-
-        let super::MatchingFun {
-            fun: called_fun,
-            prefix,
-        } = super::find_matching_function(section, name, param_count, init_section, builtins);
-
-        let params_vec = called_fun
+        let mut target = names::resolve_call(name, parent_fun);
+        let fun = super::find_matching_function(
+            section,
+            name,
+            &target.name,
+            param_count,
+            init_section,
+            builtins,
+        );
+        let mut is_accessible = true;
+        let mut namespaces = Vec::new();
+        if let Some(fun) = fun.as_ref().filter(|fun| !fun.is_builtin) {
+            is_accessible = names::finish_call(&mut target, parent_fun);
+            namespaces = params
+                .iter()
+                .flatten()
+                .zip(&fun.args)
+                .map(|(param, arg)| {
+                    arg.is_ref
+                        .then(|| find_namespace(param, parent_fun))
+                        .flatten()
+                })
+                .collect();
+        }
+        let prefix = fun
             .as_ref()
-            .map_or_else(Vec::new, |_| super::params::collect(params));
-
-        let depth = if is_in_fn {
-            Depth::Undetermined
-        } else {
-            Depth::TopLevel
-        };
-
+            .and_then(|fun| name.len().checked_sub(fun.name.len() + ".".len()))
+            .map(|len| name.substr(..len));
         Some(Self {
             uuid: *uuid,
-            fun: called_fun,
-            params: params_vec,
+            params: fun
+                .as_ref()
+                .map_or_else(Vec::new, |_| super::params::collect(params)),
+            namespaces,
+            fun,
             prefix,
+            target,
+            is_accessible,
             location: id.location.clone(),
             accessed_as: name.clone(),
-            depth,
-            name_matches_global_arg: false,
-            name_matches_instance_arg: false,
+            depth: parent_fun.map_or(Depth::TopLevel, |parent_fun| Depth::Nested {
+                parent_fun: parent_fun.uuid,
+            }),
         })
     }
+}
 
-    pub fn finish_setup(&mut self, parent_fun: Option<&Fun>) {
-        let Some(parent_fun) = parent_fun else {
-            // Function call is top level, no need for further setup
-            self.depth = Depth::TopLevel;
-            return;
-        };
-        self.depth = Depth::Nested {
-            parent_fun: parent_fun.uuid,
-        };
+/// Returns `None` if `param` can't be used as a namespace. Only names can, but not the ones of strings, locals and other
+/// parameters.
+fn find_namespace(param: &LocatedAst, function: Option<&Fun>) -> Option<RelativeName> {
+    match &param.ast {
+        Ast::Compound { expressions, .. } => match expressions.as_slice() {
+            [expression] => find_namespace(expression, function),
+            _ => None,
+        },
+        Ast::Identifier { value, .. } | Ast::StringIdentifier { value, .. } => {
+            match names::resolve_variable(value, function) {
+                Resolution::Relative { relative, .. }
+                    if !relative.is_string || relative.namespace != Namespace::Global =>
+                {
+                    Some(relative)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
 
-        self.name_matches_instance_arg = parent_fun
-            .modifiers
-            .get(&ModifierKind::Instance)
-            .is_some_and(|modifiers| {
-                modifiers.iter().any(|modifier| {
-                    modifier.args.iter().any(|arg| {
-                        if arg.name.to_lower() == self.accessed_as.to_lower() {
-                            // Exact match e.g. `instance(foo.bar)` and `foo.bar()`
-                            return true;
-                        }
-                        let Some(prefix) = &self.prefix else {
-                            // Not an exact match and no function call prefix
-                            return false;
-                        };
-                        if prefix.to_ascii_lowercase() == arg.name.to_lower() {
-                            // Function call prefix matches instance arg name e.g. `instance(foo)` and `foo.bar()`
-                            return true;
-                        }
-                        // Check if argument is part of the prefix e.g. `instance(foo.bar)` and `foo.bar.baz()`
-                        let prefix_dots = Dots::new(prefix);
-                        let prefix_lower = prefix.to_ascii_lowercase();
-                        for prefix_dot in prefix_dots {
-                            if prefix_lower.get(..prefix_dot) == Some(arg.name.to_lower()) {
-                                return true;
-                            }
-                        }
-                        false
-                    })
-                })
-            });
-        self.name_matches_global_arg = !self.name_matches_instance_arg
-            && self.prefix.is_some()
-            && parent_fun.has_modifier_with_arg_name(&ModifierKind::Global, &self.accessed_as);
+impl VarKind {
+    pub(crate) fn from_relative_name(name: &RelativeName, accessible: bool) -> Self {
+        match name.namespace {
+            Namespace::Global => Self::Global { accessible },
+            Namespace::This if name.alias.is_empty() => Self::Instance,
+            Namespace::This => Self::This,
+            Namespace::Param(arg_index) => Self::RefArg {
+                arg_index,
+                suffix: name.name.clone(),
+            },
+        }
     }
 }

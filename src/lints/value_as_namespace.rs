@@ -1,7 +1,5 @@
-use crate::access::var_kind::VarKind;
-use crate::functions::{Arg, Depth, FunCall, Param};
-use crate::rcsubstring::RcSubString;
-use crate::section::Section;
+use crate::functions::{Arg, Fun};
+use crate::location::Location;
 use crate::{IssueKind, Program, functions::ParamKind, issue::IssueTracker};
 
 /// Builtins that modify their argument, but that also accept any value (e.g. `atomic_set(buf[0], 1)`)
@@ -37,27 +35,22 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 if fun.is_builtin && ACCEPTS_VALUES.contains(&fun.name.as_str()) {
                     continue;
                 }
+                if !fun.is_builtin {
+                    let is_namespace =
+                        matches!(fun_call.namespaces.get(param_index), Some(Some(_)));
+                    if !is_namespace && let Some(param) = param_potentials.first() {
+                        report(fun, arg, &param.location, issues);
+                    }
+                    continue;
+                }
                 for param in param_potentials {
                     let param_is_value = matches!(
                         param.kind,
                         ParamKind::OtherValue | ParamKind::StringValue { .. }
                     );
 
-                    let param_is_incorrect_arg =
-                        param_is_incorrect_arg(param, fun_call, section, program);
-                    let Some(declared_arg) = fun.args.get(param_index) else {
-                        // Variadic argument
-                        continue;
-                    };
-                    if param_is_value || param_is_incorrect_arg {
-                        issues.add(
-                            IssueKind::ArgMustBeNamespace,
-                            &param.location,
-                            format!(
-                                "{}() arg {} must be a namespace",
-                                fun.name, declared_arg.name
-                            ),
-                        );
+                    if param_is_value && param_index < fun.args.len() {
+                        report(fun, arg, &param.location, issues);
                     }
                 }
             }
@@ -65,40 +58,12 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
     }
 }
 
-fn param_is_incorrect_arg(
-    param: &Param,
-    fun_call: &FunCall,
-    section: &Section,
-    program: &Program,
-) -> bool {
-    let ParamKind::Identifier { name } = &param.kind else {
-        return false;
-    };
-    let Depth::Nested { parent_fun: parent } = fun_call.depth else {
-        return false;
-    };
-    let Some(parent) = section.uuid_to_fun_defs.get(&parent).or_else(|| {
-        program
-            .sections
-            .get("init")
-            .map(|s| s.uuid_to_fun_defs.get(&parent))?
-    }) else {
-        unexpected!("Parent function not found");
-        return false;
-    };
-    let name_rc = RcSubString::from_str(name.as_str());
-    match parent.classify_variable(&name_rc, false) {
-        VarKind::RefArg { .. }
-        | VarKind::Instance { .. }
-        | VarKind::TempString
-        | VarKind::Local
-        | VarKind::This { .. } => false,
-        VarKind::Arg { arg_index } => {
-            let arg = parent.args.get(arg_index);
-            !matches!(arg, Some(Arg { is_ref: true, .. }))
-        }
-        VarKind::Global { accessible } => !accessible,
-    }
+fn report(fun: &Fun, arg: &Arg, location: &Location, issues: &mut IssueTracker) {
+    issues.add(
+        IssueKind::ArgMustBeNamespace,
+        location,
+        format!("{}() arg {} must be a namespace", fun.name, arg.name),
+    );
 }
 
 #[cfg(test)]
@@ -149,5 +114,29 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(issues.has(&IssueKind::ArgMustBeNamespace));
+    }
+
+    #[test]
+    fn valid_namespaces() {
+        let check = |params: &str, call: &str, expected: usize| {
+            let source =
+                format!("@init\nfunction f(o*) ( o.x = 1; );\nfunction g({params} ( {call}; );\n");
+            let (_, issues) = File::lint_with_default_config(&source);
+            assert_eq!(
+                issues.count(&IssueKind::ArgMustBeNamespace),
+                expected,
+                "{source}"
+            );
+        };
+        check(")", "f(a)", 0);
+        check(")", "f((a.b))", 0);
+        check(")", "f(this)", 0);
+        check("a*)", "f(a.b)", 0);
+        check(") instance(a)", "f(a)", 0);
+        check(") local(a)", "f(a)", 1);
+        check(") local(a)", "f(a.b)", 0);
+        check(") local(a)", "gfx_measurestr(\"\", a, a)", 0);
+        check(")", "f(a ? b : c)", 1);
+        check(")", "f(a = 1)", 1);
     }
 }

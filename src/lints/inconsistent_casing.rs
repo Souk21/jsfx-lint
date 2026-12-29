@@ -21,7 +21,7 @@ fn instance_arg_casing(program: &Program, issues: &mut IssueTracker) {
                 for modifier in modifiers {
                     for arg in &modifier.args {
                         for access in &fun_def.scope.accesses {
-                            let VarKind::Instance { .. } = &access.var_kind else {
+                            let VarKind::Instance = &access.var_kind else {
                                 continue;
                             };
                             let without_suffix = access.info.accessed_as.to_lower()
@@ -93,23 +93,12 @@ fn ref_arg_casing(program: &Program, issues: &mut IssueTracker) {
                     continue;
                 }
                 for access in &fun_def.scope.accesses {
-                    let VarKind::RefArg {
-                        suffix,
-                        arg_index: idx,
-                    } = &access.var_kind
-                    else {
-                        continue;
-                    };
-                    if arg_index != *idx {
+                    if !matches!(access.var_kind, VarKind::RefArg { arg_index: idx, .. } if idx == arg_index)
+                    {
                         continue;
                     }
-                    let arg_name = if suffix.as_str().is_empty() {
-                        arg.name.as_str()
-                    } else {
-                        &format!("{}{}", arg.name, suffix)
-                    };
-                    let aa = access.info.accessed_as.as_str();
-                    if aa != arg_name {
+                    let name = access.info.accessed_as.trim_start_matches('#');
+                    if !name.starts_with(arg.name.as_str()) {
                         issues.add(
                             IssueKind::InconsistentCasing,
                             &access.info.location,

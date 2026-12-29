@@ -322,7 +322,7 @@ impl<'a> Evaluator<'a> {
             // Others can be aliases of each other, depending on how the function is called
             |fun| {
                 matches!(
-                    fun.classify_variable(name, false),
+                    fun.classify_variable(name),
                     VarKind::Local | VarKind::Arg { .. }
                 )
             },

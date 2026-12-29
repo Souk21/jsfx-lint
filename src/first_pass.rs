@@ -106,7 +106,8 @@ impl FirstPass {
             loaded.visited.insert(File::canonical_path(path));
             loaded.last_path.clone_from(path);
         }
-        let mut first_pass = Self::from_file_with_loaded(file, issues, open_files, &mut loaded);
+        let mut first_pass =
+            Self::from_file_with_loaded(file, issues, open_files, &mut loaded, false);
         // Only sections are reordered. The chunks of a section stay in the order they are executed.
         first_pass.sections.sort_by_cached_key(|kind, _| {
             crate::SECTION_KINDS
@@ -121,10 +122,11 @@ impl FirstPass {
         issues: &mut IssueTracker,
         open_files: &OpenFiles,
         loaded: &mut LoadedFiles,
+        is_import: bool,
     ) -> Self {
         let lexer_def = grammar::lexerdef();
         let mut first_pass = Self::new(file, &lexer_def, issues);
-        first_pass.follow_imports(file, issues, open_files, loaded);
+        first_pass.follow_imports(file, issues, open_files, loaded, is_import);
         first_pass
     }
 
@@ -134,7 +136,8 @@ impl FirstPass {
         issues: &mut IssueTracker,
         open_files: &OpenFiles,
         loaded: &mut LoadedFiles,
-    ) {
+    ) -> IndexMap<&'static str, Section> {
+        let mut imported_sections = IndexMap::new();
         for meta in &self.metas {
             let Meta::Import {
                 path: import_path,
@@ -183,7 +186,8 @@ impl FirstPass {
                 );
             }
             loaded.last_path = found;
-            let imported = Self::from_file_with_loaded(&imported_file, issues, open_files, loaded);
+            let imported =
+                Self::from_file_with_loaded(&imported_file, issues, open_files, loaded, true);
             self.files.extend(imported.files);
             self.imports.extend(imported.imports);
             for (kind, section) in imported.sections {
@@ -198,14 +202,12 @@ impl FirstPass {
                         }
                     }
                     other_kind => {
-                        // Only import sections that is not yet present
-                        if !self.sections.contains_key(other_kind) {
-                            self.sections.insert(other_kind, section);
-                        }
+                        imported_sections.entry(other_kind).or_insert(section);
                     }
                 }
             }
         }
+        imported_sections
     }
 
     fn follow_imports(
@@ -214,6 +216,7 @@ impl FirstPass {
         issues: &mut IssueTracker,
         open_files: &OpenFiles,
         loaded: &mut LoadedFiles,
+        is_import: bool,
     ) {
         let Some(file_full_path) = &file.full_path else {
             // Importing is only supported for "real" files (i.e. files that have a path)
@@ -225,7 +228,14 @@ impl FirstPass {
             // Swap `entry_init_chunks` and `init_section.chunks`
             entry_init_chunks = std::mem::replace(&mut init_section.chunks, entry_init_chunks);
         }
-        self.handle_imports(file_full_path, issues, open_files, loaded);
+        // Sections of the imports. For each kind, only the first one that was loaded is used.
+        let imported_sections = self.handle_imports(file_full_path, issues, open_files, loaded);
+        for (kind, section) in imported_sections {
+            // An import is loaded after its own imports, so they have priority over it
+            if is_import || !self.sections.contains_key(kind) {
+                self.sections.insert(kind, section);
+            }
+        }
         if let Some(init_section) = self.sections.get_mut("init") {
             init_section.chunks.extend(entry_init_chunks);
         }

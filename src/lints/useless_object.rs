@@ -15,12 +15,11 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 // Unknown function
                 continue;
             };
-            let any_instance = called_fun.scope.accesses.iter().any(|access| {
-                matches!(
-                    access.var_kind,
-                    VarKind::Instance { .. } | VarKind::This { .. }
-                )
-            });
+            let any_instance = called_fun
+                .scope
+                .accesses
+                .iter()
+                .any(|access| matches!(access.var_kind, VarKind::Instance | VarKind::This));
             if any_instance {
                 // "this" or "instance()" are accessed
                 continue;
@@ -39,7 +38,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             };
             let used_as_full_name_fun_call = called_fun_section.fun_calls.iter().any(|called_fun_section_fun_call| {
                 let is_called_from_fun = matches!(called_fun_section_fun_call.depth, Depth::Nested { parent_fun } if parent_fun == called_fun.uuid);
-                is_called_from_fun && called_fun_section_fun_call.name_matches_instance_arg
+                is_called_from_fun && called_fun_section_fun_call.matches_instance_arg()
             });
             if used_as_full_name_fun_call {
                 continue;

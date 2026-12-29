@@ -65,7 +65,7 @@ fn check_fun_def(
     'outer: for fun_access in &fun_def.scope.accesses {
         if !matches!(
             &fun_access.var_kind,
-            VarKind::Instance { .. } | VarKind::This { .. } | VarKind::RefArg { .. }
+            VarKind::Instance | VarKind::This | VarKind::RefArg { .. }
         ) {
             // Not a ref arg, instance or this access
             continue;
@@ -131,9 +131,9 @@ fn report(
     is_read_access: bool,
     global_access_referring_to_origin: &[&access::TopLevel],
 ) {
-    let var_kind_name = if let VarKind::Instance { .. } = fun_access.var_kind {
+    let var_kind_name = if let VarKind::Instance = fun_access.var_kind {
         format!("{}() instance variable", fun_def.name)
-    } else if let VarKind::This { .. } = fun_access.var_kind {
+    } else if let VarKind::This = fun_access.var_kind {
         format!("{}()", fun_def.name)
     } else {
         format!("{}() ref argument", fun_def.name)

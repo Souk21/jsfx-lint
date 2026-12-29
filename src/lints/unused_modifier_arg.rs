@@ -1,5 +1,6 @@
 use crate::access::var_kind::VarKind;
 use crate::functions::{Depth, Fun, Modifier, ModifierKind};
+use crate::names::{Namespace, is_same_or_child};
 use crate::section::Section;
 use crate::{IssueKind, Program, issue::IssueTracker};
 
@@ -97,9 +98,14 @@ fn unused_in_global_mods(
                     // Call is not nested
                     return false;
                 };
-                fun_call.name_matches_global_arg
+                fun_call.target.namespace == Namespace::Global
                     && parent_fun == fun.uuid
-                    && fun_call.accessed_as.to_lower() == arg.name.to_lower()
+                    && fun_call.accessed_as.contains('.')
+                    && if arg.is_ref {
+                        is_same_or_child(&fun_call.accessed_as, &arg.name)
+                    } else {
+                        fun_call.accessed_as.eq_ignore_ascii_case(&arg.name)
+                    }
             });
 
             if fun_match {
@@ -129,7 +135,7 @@ fn unused_in_instance_mods(
     for modifier in modifiers {
         for arg in &modifier.args {
             let is_accessed = fun.scope.accesses.iter().any(|access| {
-                let VarKind::Instance { .. } = &access.var_kind else {
+                let VarKind::Instance = &access.var_kind else {
                     return false;
                 };
                 let info = &access.info;
@@ -145,9 +151,9 @@ fn unused_in_instance_mods(
                     // Call is not nested
                     return false;
                 };
-                fun_call.name_matches_instance_arg
+                fun_call.matches_instance_arg()
                     && parent_fun == fun.uuid
-                    && fun_call.accessed_as.to_lower() == arg.name.to_lower()
+                    && is_same_or_child(&fun_call.accessed_as, &arg.name)
             });
 
             if fun_match {
@@ -298,5 +304,21 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(!issues.has(&IssueKind::UnusedModifierArg));
+    }
+
+    #[test]
+    fn used_as_prefix() {
+        for modifier in [
+            "instance(a)",
+            "instance(a.b)",
+            "global(a*)",
+            "global(a.b.f)",
+        ] {
+            let source = format!(
+                "@init\nfunction f() ( this = 1; );\nfunction g() {modifier} ( a.b.f(); );\n"
+            );
+            let (_, issues) = File::lint_with_default_config(&source);
+            assert!(!issues.has(&IssueKind::UnusedModifierArg), "{source}");
+        }
     }
 }

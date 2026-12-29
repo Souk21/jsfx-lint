@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 use crate::iterators::ast_walk::AstWalk;
+use crate::names::{FoundFunction, FunctionSearch, RelativeName};
 use crate::{
     ast::Ast, context::MaybeContext, located_ast::LocatedAst, location::Location,
     rcsubstring::RcSubString, scopes::FunScope, section::Section,
@@ -42,8 +43,6 @@ pub enum Depth {
         /// Parent `FunDef`
         parent_fun: Uuid,
     },
-    /// Depth is undetermined until the outermost function is fully collected
-    Undetermined,
 }
 
 #[derive(Debug)]
@@ -61,43 +60,13 @@ pub struct FunCall {
     /// The function call as it appears in the source code. (e.g. `foo.bar()` is accessed as `foo.bar`)
     pub accessed_as: RcSubString,
     pub depth: Depth,
-    /// In this situation:
-    /// ```text
-    /// function bar() (
-    ///     this.inner = 1;
-    /// );
-    /// function foo() global(bar.hello) (
-    ///     bar.hello();
-    /// );
-    /// ```
-    /// Where `bar*` should be inaccessible,
-    /// but is accessible because a global arg has the same name as the prefix + the function name
-    pub name_matches_global_arg: bool,
-    /// In this situation:
-    /// ```text
-    /// function bar() (
-    ///     this.inner = 1;
-    /// );
-    /// function foo() instance(bar) (
-    ///     bar();
-    /// );
-    /// object.foo();
-    /// ```
-    /// Where it looks like `object.bar.inner` should be set,
-    /// but is not because the function call `bar()` has no prefix and its name corresponds to an instance arg.
-    /// So here, `object.inner` is set.
-    /// Note: this can't be shadowed by other modifiers.
-    /// Note that this does not work with function call prefix:
-    /// ```text
-    /// function bar() (
-    ///     this.inner = 1;
-    /// );
-    /// function foo() instance(boo.bar) (
-    ///     boo.bar();
-    /// );
-    /// object.foo(); // object.boo.inner gets set
-    /// ```
-    pub name_matches_instance_arg: bool,
+    /// Namespace and name of the called function. Not relevant for builtins.
+    pub target: RelativeName,
+    /// Each param that is used as a namespace. `None` if it's not one, which is an error if the argument is a ref.
+    /// Always empty for builtins.
+    pub namespaces: Vec<Option<RelativeName>>,
+    /// `false` if the `global()` modifiers don't allow the call
+    pub is_accessible: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -140,128 +109,39 @@ pub struct Fun {
     pub is_hidden: bool,
 }
 
-type ArgIndex = usize;
-
-pub struct MatchingFun {
-    pub fun: Option<Rc<Fun>>,
-    pub prefix: Option<RcSubString>,
-}
-
-fn extract_prefix_if_exists(
-    name: &RcSubString,
-    prefix: &mut Option<RcSubString>,
-    matching_function: &Option<Rc<Fun>>,
-) {
-    if let Some(found) = &matching_function {
-        debug_assert!(name.len() > found.name.len(), "{name} has no prefix");
-        // +1 for the dot
-        let prefix_len = name.len().saturating_sub(found.name.len() + 1);
-        let this_prefix = name.substr(0..prefix_len);
-        *prefix = Some(this_prefix);
-    }
-}
-
-fn global_matches_arg(arg: &Arg, identifier: &RcSubString) -> bool {
-    // Note: in `global()` modifier only ref args "children" are accessible
-    // e.g. `global(foo*)` allows access to `foo.bar` but not `foo`
-    //
-    // Note: identifier can end with a dot and refer to the ref arg
-    // e.g.
-    // ```
-    // function foo() global(bar*) ( bar. = 1; );
-    // foo(); // bar. = 1
-    // ```
-    let arg_name_lower = arg.name.to_lower();
-    let identifier_lower = identifier.to_lower();
-    let matches_non_ref = !arg.is_ref && arg_name_lower == identifier_lower;
-    let matches_ref = arg.is_ref && identifier_lower.starts_with(&format!("{arg_name_lower}."));
-    matches_non_ref || matches_ref
-}
-
-fn identifier_refers_to_fun_ref_arg(arg: &Arg, identifier: &RcSubString) -> bool {
-    // Note: Contrary to `instance()` args and `global()` ref args,
-    // access to function ref args can *NOT* end with a dot
-    // e.g. `function foo(bar*) global() ( bar. = 1; );`
-    // JSFX complains "global bar. inaccessible"
-    if !arg.is_ref {
-        return false;
-    }
-    let arg_name_lower = arg.name.to_lower();
-    let identifier_lower = identifier.to_lower();
-    let exact_match = arg_name_lower == identifier_lower;
-    let ref_match = identifier_lower.starts_with(&format!("{arg_name_lower}."))
-        && identifier_lower.len() > arg_name_lower.len() + ".".len();
-    exact_match || ref_match
-}
-
+/// `name` is the one of the call, and `target` is `name` without the namespace it's relative to
 pub fn find_matching_function(
     section: &Section,
-    name: &RcSubString,
+    name: &str,
+    target: &str,
     param_count: usize,
     init_section: &Option<Section>,
     builtins: &[Rc<Fun>],
-) -> MatchingFun {
-    let mut prefix = None;
-    // First, try to find a fn with exact name and param count in this section
-    let fun = section
-        .find_exact_function(name, param_count)
-        // Or try to find a fn with exact name and param count in "init" section
-        .or_else(|| {
-            init_section
-                .as_ref()
-                .and_then(|init_sec| init_sec.find_exact_function(name, param_count))
-        })
-        // Or try to find a fn with exact name and param count in builtins
-        .or_else(|| find_exact_builtin(name, param_count, builtins))
-        // Or try to find the longest "instance" fn in both "init" and this section
-        .or_else(|| {
-            let mut matching_function = None;
-            let init_found = init_section
-                .as_ref()
-                .and_then(|init_sec| init_sec.find_exact_obj_function(name, param_count));
-            let sec_found = section.find_exact_obj_function(name, param_count);
-            match (init_found.as_ref(), sec_found.as_ref()) {
-                (Some(init), Some(sec)) => {
-                    if init.name.len() > sec.name.len() {
-                        matching_function = init_found;
-                    } else {
-                        matching_function = sec_found;
-                    }
-                }
-                (Some(_), None) => matching_function = init_found,
-                (None, Some(_)) => matching_function = sec_found,
-                _ => {}
-            }
-            extract_prefix_if_exists(name, &mut prefix, &matching_function);
-            matching_function
-        })
-        // Or find a function with exact name in this section that doesn't have the correct number of params
-        //IDEA here JSFX proposes all the different matching function (eg. foo() expects 2, 3 or 6 params)
-        .or_else(|| section.find_inexact_function(name))
-        // Same for @init
-        .or_else(|| {
-            init_section
-                .as_ref()
-                .and_then(|init_sec| init_sec.find_inexact_function(name))
-        })
-        // Or find the longest "instance" fn in this section that doesn't have the correct number of params
-        .or_else(|| {
-            let matching_function = section.find_inexact_obj_function(name);
-            extract_prefix_if_exists(name, &mut prefix, &matching_function);
-            matching_function
-        })
-        // Same for @init
-        .or_else(|| {
-            let mut matching_function = None;
-            if let Some(init_sec) = &init_section {
-                matching_function = init_sec.find_inexact_obj_function(name);
-                extract_prefix_if_exists(name, &mut prefix, &matching_function);
-            }
-            matching_function
-        })
-        // Or find an inexact match in builtins
-        .or_else(|| find_inexact_builtin(name, builtins));
-    MatchingFun { fun, prefix }
+) -> Option<Rc<Fun>> {
+    let init_functions = init_section
+        .iter()
+        .flat_map(|init| init.fun_defs.iter().rev());
+    let functions = section
+        .fun_defs
+        .iter()
+        .rev()
+        .chain(init_functions)
+        .map(|fun| (fun.name.as_str(), fun.args.len(), fun));
+    //IDEA here JSFX proposes all the different matching function (eg. foo() expects 2, 3 or 6 params)
+    let with_wrong_count = match FunctionSearch::new(target, param_count).find(functions) {
+        FoundFunction::Exact(fun) => return Some(fun.clone()),
+        FoundFunction::WrongParamCount(fun) => Some(fun),
+        FoundFunction::None => None,
+    };
+    let mut same_name = builtins
+        .iter()
+        .filter(|fun| fun.name.as_str().eq_ignore_ascii_case(name));
+    same_name
+        .clone()
+        .find(|fun| match_arg_count(param_count, &fun.args))
+        .or(with_wrong_count)
+        .or_else(|| same_name.next())
+        .cloned()
 }
 
 fn has_assignment_to_mem_access(body: &LocatedAst) -> bool {
@@ -316,23 +196,4 @@ pub fn match_min_max(param_count: usize, min: usize, max: usize) -> bool {
     let implicit_discard = param_count == 1 && min == 0 && max == 0;
     let normal_match = param_count >= min && param_count <= max;
     implicit_zero || implicit_discard || normal_match
-}
-
-fn find_exact_builtin(name: &str, param_count: usize, builtins: &[Rc<Fun>]) -> Option<Rc<Fun>> {
-    builtins
-        .iter()
-        .find(|f| {
-            if f.name.to_lower() != name.to_ascii_lowercase() {
-                return false;
-            }
-            match_arg_count(param_count, &f.args)
-        })
-        .cloned()
-}
-
-fn find_inexact_builtin(name: &str, builtins: &[Rc<Fun>]) -> Option<Rc<Fun>> {
-    builtins
-        .iter()
-        .find(|f| f.name.to_lower() == name.to_ascii_lowercase())
-        .cloned()
 }

@@ -2,7 +2,9 @@ use std::rc::Rc;
 
 use uuid::Uuid;
 
-use crate::functions::Depth;
+use crate::access::through_call::{Calls, get_accesses_from_user_fun_call};
+use crate::access::var_kind::VarKind;
+use crate::names::RelativeName;
 use crate::value::Value;
 use crate::{
     access, arithmetic,
@@ -15,13 +17,12 @@ use crate::{
     rcsubstring::RcSubString,
     section::Section,
 };
-use crate::{access::var_kind::VarKind, iterators::dots::Dots};
 
 mod info;
-mod kind;
 mod origin;
 mod returns;
 mod tests;
+mod through_call;
 mod undetermined;
 pub mod var_kind;
 
@@ -38,6 +39,8 @@ pub struct TopLevel {
 pub struct WithinFunction {
     pub info: Info,
     pub var_kind: VarKind,
+    /// `None` if it doesn't exist outside of the function
+    pub name: Option<ResolvedName>,
     pub uuid: Uuid,
     pub origin: Origin,
 }
@@ -48,10 +51,18 @@ pub struct WithinFunction {
 pub struct Undetermined {
     pub origin: Origin,
     pub info: Info,
-    /// Indicates whether the access should be forced to global scope when transforming into a `WithinFunction`
-    pub force_global_scope: bool,
-    /// Indicates whether the global modifier should be bypassed when transforming into a `WithinFunction`
-    pub bypass_global_modifier: bool,
+    /// Set if it's already known what `accessed_as` refers to, e.g. because the access is in a called function
+    pub name: Option<ResolvedName>,
+}
+
+/// Name that can depend on how the function that contains the access is called
+#[derive(Debug, Clone)]
+pub struct ResolvedName {
+    /// Relative to the function that contains the access, or the call that leads to it
+    pub relative: Rc<RelativeName>,
+    /// Relative to the function that is at the end of `calls`. The full name can only be computed from this one.
+    source: Rc<RelativeName>,
+    calls: Option<Rc<Calls>>,
 }
 
 #[derive(Debug, Clone)]
@@ -84,30 +95,10 @@ pub enum Kind {
 #[derive(Debug, Clone)]
 pub enum Origin {
     Global,
-    This(OriginDetails),
-    Instance(OriginDetails),
-    Ref(OriginDetails),
+    This(Uuid),
+    Instance(Uuid),
+    Ref(Uuid),
     Undetermined,
-}
-
-#[derive(Debug, Clone)]
-pub struct OriginDetails {
-    uuid: Uuid,
-    /// When resolving a navigation, and there were more dots than prefix (i.e. `navigation_reached_global == true`),
-    /// in some cases the global scope is replaced by a named variable.
-    /// This is the name of the variable that replaces the global scope.
-    /// Example:
-    /// ```text
-    /// @init
-    /// function nested() (
-    ///   this.X = 1234;
-    /// );
-    /// function inter() (
-    ///   this..nested(); // Navigated too far
-    /// );
-    /// obj1.inter(); // nested.X = 1234
-    /// ```
-    global_scope_navigation_override: Option<RcSubString>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,51 +113,6 @@ pub struct Return {
     /// eg. when returning `c > d ? a : b` both a and b are potential
     pub potential: bool,
     pub kind: ReturnKind,
-}
-
-impl Origin {
-    pub fn global_scope_navigation_override(&self) -> &Option<RcSubString> {
-        match self {
-            Self::Undetermined | Self::Global => &None,
-            Self::This(OriginDetails {
-                global_scope_navigation_override,
-                ..
-            })
-            | Self::Instance(OriginDetails {
-                global_scope_navigation_override,
-                ..
-            })
-            | Self::Ref(OriginDetails {
-                global_scope_navigation_override,
-                ..
-            }) => global_scope_navigation_override,
-        }
-    }
-
-    pub fn set_navigation_override_if_none(&mut self, new_override: Option<RcSubString>) {
-        let Some(new_override) = new_override else {
-            return;
-        };
-        match self {
-            Self::Undetermined | Self::Global => {}
-            Self::This(OriginDetails {
-                global_scope_navigation_override,
-                ..
-            })
-            | Self::Instance(OriginDetails {
-                global_scope_navigation_override,
-                ..
-            })
-            | Self::Ref(OriginDetails {
-                global_scope_navigation_override,
-                ..
-            }) => {
-                if global_scope_navigation_override.is_none() {
-                    *global_scope_navigation_override = Some(new_override);
-                }
-            }
-        }
-    }
 }
 
 /// Recursively fills `accesses` with `root`'s accesses and returns potential `Return` values/named
@@ -362,8 +308,7 @@ fn get_accesses_from_builtin_fun_call(
                     accessed_as: name_rc.clone(),
                     kind: Kind::Read,
                 },
-                force_global_scope: false,
-                bypass_global_modifier: false,
+                name: None,
             });
             accesses.push(Undetermined {
                 origin: Origin::Undetermined,
@@ -375,615 +320,13 @@ fn get_accesses_from_builtin_fun_call(
                         potential: false,
                     },
                 },
-                force_global_scope: false,
-                bypass_global_modifier: false,
+                name: None,
             });
         }
     }
 
     // Try to register accesses in format strings
     get_accesses_from_format(called_fun, fun_call, accesses, root);
-}
-
-/// Gets accesses from a function call, for a user-defined function (i.e. not a builtin).
-fn get_accesses_from_user_fun_call(
-    fun_call: &Rc<FunCall>,
-    called_fun: &Rc<Fun>,
-    accesses: &mut Vec<Undetermined>,
-) {
-    for within_fun in &called_fun.scope.accesses {
-        match &within_fun.var_kind {
-            VarKind::This { suffix } => {
-                get_access_from_within_this(
-                    within_fun,
-                    fun_call,
-                    called_fun,
-                    suffix.as_ref(),
-                    accesses,
-                );
-            }
-
-            VarKind::Instance { .. } => {
-                // An instance access is equivalent to a "this" access
-                let suffix = Some(&within_fun.info.accessed_as);
-                get_access_from_within_this(within_fun, fun_call, called_fun, suffix, accesses);
-            }
-
-            VarKind::RefArg { suffix, arg_index } => {
-                get_access_from_ref_arg(within_fun, fun_call, *arg_index, suffix, accesses);
-            }
-
-            VarKind::Global { accessible: true } => accesses.push(Undetermined {
-                origin: Origin::Global,
-                info: within_fun.info.clone(),
-                force_global_scope: true,
-                bypass_global_modifier: true,
-            }),
-
-            // Accesses of these VarKind do not propagate to the outer scope
-            VarKind::Arg { .. }
-            | VarKind::Local
-            | VarKind::Global { accessible: false }
-            | VarKind::TempString => (),
-        }
-    }
-}
-
-fn get_access_from_ref_arg(
-    within_function: &WithinFunction,
-    fun_call: &Rc<FunCall>,
-    arg_index: usize,
-    suffix: &RcSubString,
-    accesses: &mut Vec<Undetermined>,
-) {
-    let names = fun_call.ref_arg_to_accessed_as(suffix.as_str(), arg_index);
-    let Some(names) = names else {
-        // Not enough params
-        return;
-    };
-    for name in names {
-        accesses.push(Undetermined {
-            origin: within_function.origin.or_if_undetermined(|| {
-                Origin::Ref(OriginDetails {
-                    uuid: within_function.uuid,
-                    global_scope_navigation_override: None,
-                })
-            }),
-            info: Info {
-                accessed_as: RcSubString::from_str(&name),
-                location: fun_call.location.clone(),
-                kind: within_function.info.kind.clone(),
-            },
-            force_global_scope: false,
-            bypass_global_modifier: false,
-        });
-    }
-}
-
-fn get_access_from_within_this(
-    within_function: &WithinFunction,
-    fun_call: &Rc<FunCall>,
-    called_fun: &Rc<Fun>,
-    suffix: Option<&RcSubString>,
-    accesses: &mut Vec<Undetermined>,
-) {
-    let origin = &within_function.origin;
-    let nested_this_access = resolve_within_this_access(fun_call, called_fun, suffix);
-    let accessed_as = if nested_this_access.navigation_reached_global {
-        if let Some(navigation_override) = origin.global_scope_navigation_override() {
-            format!("{}.{}", navigation_override, nested_this_access.accessed_as)
-        } else {
-            nested_this_access.accessed_as
-        }
-    } else {
-        nested_this_access.accessed_as
-    };
-    let origin = if matches!(origin, Origin::Undetermined) {
-        Origin::This(OriginDetails {
-            uuid: within_function.uuid,
-            global_scope_navigation_override: nested_this_access.navigation_override,
-        })
-    } else {
-        let mut origin = origin.clone();
-        origin.set_navigation_override_if_none(nested_this_access.navigation_override);
-        origin
-    };
-
-    // Variable doesn't need to be further resolved in the outer function
-    let force_global_scope =
-        !fun_call.name_matches_instance_arg && !fun_call.is_nested_and_has_prefix();
-
-    accesses.push(Undetermined {
-        origin,
-        force_global_scope,
-        bypass_global_modifier: force_global_scope || fun_call.name_matches_global_arg,
-        info: Info {
-            accessed_as: RcSubString::from_str(&accessed_as),
-            location: fun_call.location.clone(),
-            kind: within_function.info.kind.clone(),
-        },
-    });
-}
-
-/// Classification of a function call prefix.
-///
-/// Note: `FunCallPrefix` doesn't have a `None` variant because if a function call doesn't have a prefix,
-/// the function name is used instead.
-#[derive(Debug)]
-enum FunCallPrefix {
-    /// `this` followed by one dot, and a potential suffix e.g `this.foo()` or `this.foo.bar()`
-    /// Note: this implies that the function call is nested (e.g. not a top level function call).
-    This {
-        /// What comes after "this" and the dots.
-        /// Examples:
-        /// - `this.foo()` -> `None`
-        /// - `this.inner.foo()` -> `Some("inner")`
-        this_suffix: Option<RcSubString>,
-
-        /// Full function call prefix without the dot
-        /// Examples:
-        /// - `this.foo()` -> `"this"`
-        /// - `this.inner.foo()` -> `"this.inner"`
-        prefix: RcSubString,
-    },
-
-    /// `this` followed by `dot_count` dots (two or more) and a potential suffix e.g `this..foo()` or `this..foo.bar()`.
-    /// Note: this implies that the function call is nested (e.g. not a top level function call).
-    ThisNavigation {
-        /// What comes after "this" and the dots.
-        /// Examples:
-        /// - `this..foo()` -> `None`
-        /// - `this..inner.foo()` -> `Some("inner")`
-        this_suffix: Option<RcSubString>,
-
-        /// What comes before `this_suffix`
-        /// Examples:
-        /// - `this..foo()` -> `"this.."`
-        /// - `this..inner.foo()` -> `"this.."`
-        this_prefix: RcSubString,
-
-        /// Number of dots after the "this" prefix.
-        /// Note:
-        /// - if `this_suffix` is `None`, `dot_count == 1` means "go back one level" (e.g. `this..foo()`)
-        /// - if `this_suffix` is `Some`, `dot_count == 2` means "go back one level" (e.g. `this..inner.foo()`)
-        ///
-        /// Note: `dot_count` can't be `1` if `this_suffix` is `Some`.
-        /// In that case, the prefix wouldn't be a `ThisNavigation` but rather a `This`. (e.g. `this.obj.foo()`)
-        dot_count: usize,
-
-        /// Full function call prefix without the dot
-        /// Examples:
-        /// - `this..foo()` -> `"this."`
-        /// - `this.inner.foo()` -> `"this.inner"`
-        /// - `this..inner.foo()` -> `"this..inner"`
-        prefix: RcSubString,
-    },
-
-    Other(RcSubString),
-}
-
-/// Classification of a `this` access suffix.
-#[derive(Debug)]
-enum ThisAccessSuffix {
-    /// `this` followed by `dot_count` dots (two or more) and a suffix e.g `this..foo` or `this..foo.bar`
-    Navigation {
-        suffix: RcSubString,
-        suffix_after_dots: RcSubString,
-        dot_count: usize,
-    },
-    /// `this` followed by a single dot and a suffix e.g `this.foo` or `this.foo.bar`
-    Normal(RcSubString),
-    /// `this` without any suffix e.g `this`
-    None,
-}
-
-fn classify_this_access_suffix(suffix: Option<&RcSubString>) -> ThisAccessSuffix {
-    let Some(suffix) = suffix else {
-        return ThisAccessSuffix::None;
-    };
-    let dot_count = suffix.chars().take_while(|c| *c == '.').count();
-    if dot_count > 0 {
-        ThisAccessSuffix::Navigation {
-            suffix: suffix.clone(),
-            suffix_after_dots: suffix.substr(dot_count..),
-            dot_count,
-        }
-    } else {
-        ThisAccessSuffix::Normal(suffix.clone())
-    }
-}
-
-fn classify_fun_call_prefix(fun_call: &FunCall) -> FunCallPrefix {
-    let prefix = RcSubString::from_str(&fun_call.get_prefix());
-    if fun_call.prefix.is_none() {
-        // Function call doesn't have a prefix, use callee name
-        // or if callee as a dot in its name, use the part before the dot as prefix.
-        return FunCallPrefix::Other(prefix);
-    }
-    if matches!(fun_call.depth, Depth::TopLevel) {
-        // Function call is top level, use prefix as is.
-        return FunCallPrefix::Other(prefix);
-    }
-    let prefix_lower = prefix.to_lower();
-    if prefix_lower == "this" {
-        // Prefix is "this" e.g. this.bar()
-        return FunCallPrefix::This {
-            this_suffix: None,
-            prefix: prefix.clone(),
-        };
-    }
-    if !prefix_lower.starts_with("this.") {
-        // Not a "this" prefix
-        return FunCallPrefix::Other(prefix.clone());
-    }
-    // Prefix is of the form "this." with one or more dots and a potential suffix
-    let suffix = prefix.substr("this".len()..);
-    let dot_count = suffix.chars().take_while(|c| *c == '.').count();
-    if dot_count == suffix.len() {
-        // Only dots, no suffix
-        FunCallPrefix::ThisNavigation {
-            dot_count,
-            this_suffix: None,
-            prefix: prefix.clone(),
-            this_prefix: prefix.clone(),
-        }
-    } else {
-        // Dot(s) and suffix
-        let suffix_after_dots = suffix.substr(dot_count..);
-        if dot_count == 1 {
-            // One dot and a suffix e.g. this.obj.foo();
-            FunCallPrefix::This {
-                this_suffix: Some(suffix_after_dots),
-                prefix: prefix.clone(),
-            }
-        } else {
-            FunCallPrefix::ThisNavigation {
-                this_prefix: prefix.substr(..prefix.len() - suffix_after_dots.len()),
-                this_suffix: Some(suffix_after_dots),
-                dot_count,
-                prefix: prefix.clone(),
-            }
-        }
-    }
-}
-
-struct NestedThisAccess {
-    accessed_as: String,
-    navigation_override: Option<RcSubString>,
-    navigation_reached_global: bool,
-}
-
-#[allow(clippy::too_many_lines)]
-fn resolve_within_this_access(
-    fun_call: &FunCall,
-    called_fun: &Fun,
-    initial_access_suffix: Option<&RcSubString>,
-) -> NestedThisAccess {
-    if let Some(access) = resolve_instance_arg_match(fun_call, initial_access_suffix) {
-        return access;
-    }
-
-    let fun_call_prefix = classify_fun_call_prefix(fun_call);
-    let access_suffix = classify_this_access_suffix(initial_access_suffix);
-
-    match (fun_call_prefix, access_suffix) {
-        // Example:
-        // function foo() (
-        //     this.suffix = 10;
-        // );
-        // function fun() (
-        //     this..foo();
-        //     // or
-        //     this..this_suffix.foo();
-        // );
-        (
-            FunCallPrefix::ThisNavigation {
-                prefix,
-                this_suffix,
-                ..
-            },
-            ThisAccessSuffix::Normal(suffix),
-        ) => {
-            let navigation_override =
-                this_suffix.map_or_else(|| Some(called_fun.name.clone()), |_| None);
-            NestedThisAccess {
-                accessed_as: format!("{prefix}.{suffix}"),
-                navigation_override,
-                navigation_reached_global: false,
-            }
-        }
-
-        // Example:
-        // function foo() (
-        //     this..access_suffix = 10;
-        // );
-        // function fun() (
-        //     this..foo();
-        //     // or
-        //     this..fun_call_this_suffix.foo();
-        // );
-        (
-            FunCallPrefix::ThisNavigation {
-                prefix,
-                this_suffix: fun_call_this_suffix,
-                this_prefix,
-                ..
-            },
-            ThisAccessSuffix::Navigation {
-                suffix: access_suffix,
-                dot_count,
-                ..
-            },
-        ) => {
-            let accessed_as = get_accessed_as(
-                prefix.as_str(),
-                fun_call_this_suffix.as_ref().map(RcSubString::as_str),
-                this_prefix.as_str(),
-                access_suffix.as_str(),
-                dot_count,
-            );
-            NestedThisAccess {
-                accessed_as,
-                navigation_override: None,
-                navigation_reached_global: false,
-            }
-        }
-
-        // Example:
-        // function foo() (
-        //     this..access_suffix = 10;
-        // );
-        // function fun() (
-        //     this.foo();
-        //     // or
-        //     this.fun_call_this_suffix.foo();
-        // );
-        // obj.fun();
-        (
-            FunCallPrefix::This {
-                this_suffix: fun_call_this_suffix,
-                ..
-            },
-            ThisAccessSuffix::Navigation {
-                dot_count,
-                suffix: access_suffix,
-                ..
-            },
-        ) => {
-            let accessed_as = get_accessed_as(
-                "this",
-                fun_call_this_suffix.as_ref().map(RcSubString::as_str),
-                "this.",
-                access_suffix.as_str(),
-                dot_count,
-            );
-            NestedThisAccess {
-                accessed_as,
-                navigation_override: None,
-                navigation_reached_global: false,
-            }
-        }
-
-        // Example:
-        // function foo() (
-        //     this.suffix = 10;
-        // );
-        // function fun() (
-        //     this.foo();
-        //     // or
-        //     this.this_suffix.foo();
-        // );
-        // obj.fun();
-        (FunCallPrefix::This { this_suffix, .. }, ThisAccessSuffix::Normal(suffix)) => {
-            let accessed_as = match (this_suffix, suffix) {
-                (Some(this_suffix), suffix) if suffix.as_str() == "" => {
-                    format!("this.{this_suffix}")
-                }
-                (Some(this_suffix), suffix) => {
-                    format!("this.{this_suffix}.{suffix}")
-                }
-                (None, suffix) if suffix.as_str() == "" => "this".into(),
-                (None, suffix) => {
-                    format!("this.{suffix}")
-                }
-            };
-            NestedThisAccess {
-                accessed_as,
-                navigation_override: None,
-                navigation_reached_global: false,
-            }
-        }
-
-        // Example:
-        // function foo() (
-        //     this..access_suffix = 10;
-        // );
-        // function fun() (
-        //     prefix.foo();
-        // );
-        (
-            FunCallPrefix::Other(prefix),
-            ThisAccessSuffix::Navigation {
-                dot_count,
-                suffix_after_dots,
-                ..
-            },
-        ) => {
-            let ResolvedNavigation {
-                name,
-                reached_global,
-            } = resolve_navigation(&prefix, dot_count, &suffix_after_dots);
-            NestedThisAccess {
-                accessed_as: name,
-                navigation_override: None,
-                navigation_reached_global: reached_global,
-            }
-        }
-
-        // Example:
-        // function foo() (
-        //     this.suffix = 10;
-        // );
-        // function fun() (
-        //     prefix.foo();
-        // );
-        (FunCallPrefix::Other(prefix), ThisAccessSuffix::Normal(suffix)) => NestedThisAccess {
-            accessed_as: if suffix.is_empty() {
-                prefix.to_string()
-            } else {
-                format!("{prefix}.{suffix}")
-            },
-            navigation_override: None,
-            navigation_reached_global: false,
-        },
-
-        // Example:
-        // function foo() (
-        //     this = 10;
-        // );
-        // function fun() (
-        //     this..foo();
-        //     // or
-        //     this..this_suffix.foo();
-        // );
-        // obj.fun();
-        (
-            FunCallPrefix::ThisNavigation {
-                prefix,
-                this_suffix,
-                ..
-            },
-            ThisAccessSuffix::None,
-        ) => {
-            let navigation_override =
-                this_suffix.map_or_else(|| Some(called_fun.name.clone()), |_| None);
-            NestedThisAccess {
-                accessed_as: prefix.to_string(),
-                navigation_override,
-                navigation_reached_global: false,
-            }
-        }
-
-        // Example:
-        // function foo() (
-        //     this = 10;
-        // );
-        // function fun() (
-        //     prefix.foo();
-        // );
-        // obj.fun();
-        (FunCallPrefix::Other(prefix), ThisAccessSuffix::None)
-        // Example:
-        // function foo() (
-        //     this = 10;
-        // );
-        // function fun() (
-        //     this.foo();
-        // );
-        // obj.fun();
-        | (FunCallPrefix::This { prefix, .. }, ThisAccessSuffix::None) => NestedThisAccess {
-            accessed_as: prefix.to_string(),
-            navigation_override: None,
-            navigation_reached_global: false,
-        },
-    }
-}
-
-fn get_accessed_as(
-    prefix: &str,
-    fun_call_this_suffix: Option<&str>,
-    this_prefix: &str,
-    access_suffix: &str,
-    dot_count: usize,
-) -> String {
-    debug_assert!(
-        dot_count > 0 && access_suffix.starts_with(&".".repeat(dot_count)),
-        "{access_suffix} should start with {dot_count} dots"
-    );
-    let Some(fun_call_this_suffix) = fun_call_this_suffix else {
-        // No `this_suffix`, just append the access suffix to the prefix
-        return format!("{prefix}.{access_suffix}");
-    };
-    let dot_positions = Dots::new(fun_call_this_suffix).collect::<Vec<_>>();
-    if dot_positions.is_empty() {
-        // No dots in the `fun_call_this_suffix`, so we can only navigate one level up
-        let new_access_suffix = access_suffix.get(1..).unwrap_or_default();
-        format!("{this_prefix}{new_access_suffix}")
-    } else if let Some(new_this_suffix) =
-        remove_last_components(fun_call_this_suffix, &dot_positions, dot_count)
-    {
-        let new_access_suffix = access_suffix.get(dot_count..).unwrap_or_default();
-        format!("{this_prefix}{new_this_suffix}.{new_access_suffix}")
-    } else {
-        // Not enough splits in `this_suffix` to navigate that many levels up.
-        // Note: `+ 1` here because there's one more split than dot (e.g. `foo.bar` has 2 splits but 1 dot)
-        let new_access_suffix_start = dot_positions.len() + 1;
-        let new_access_suffix = access_suffix
-            .get(new_access_suffix_start..)
-            .unwrap_or_default();
-        format!("{this_prefix}{new_access_suffix}")
-    }
-}
-
-/// Removes the last `count` components of `name`, given the positions of its dots.
-/// Returns `None` if there are not enough components (or if `count` is 0).
-fn remove_last_components<'a>(
-    name: &'a str,
-    dot_positions: &[usize],
-    count: usize,
-) -> Option<&'a str> {
-    let dot_idx = dot_positions.len().checked_sub(count)?;
-    name.get(..*dot_positions.get(dot_idx)?)
-}
-
-/// See `FunCall::name_matches_instance_arg`
-fn resolve_instance_arg_match(
-    fun_call: &FunCall,
-    initial_access_suffix: Option<&RcSubString>,
-) -> Option<NestedThisAccess> {
-    if !fun_call.name_matches_instance_arg {
-        return None;
-    }
-    let accessed_as = match (fun_call.prefix.as_ref(), initial_access_suffix) {
-        (Some(prefix), Some(suffix)) => {
-            format!("this.{prefix}.{suffix}")
-        }
-        (Some(prefix), None) => prefix.to_string(),
-        (None, Some(suffix)) => format!("this.{suffix}"),
-        (None, None) => "this".into(),
-    };
-    Some(NestedThisAccess {
-        accessed_as,
-        navigation_override: None,
-        navigation_reached_global: false,
-    })
-}
-
-struct ResolvedNavigation {
-    reached_global: bool,
-    name: String,
-}
-
-fn resolve_navigation(
-    fun_call_prefix: &str,
-    dot_count: usize,
-    suffix: &RcSubString,
-) -> ResolvedNavigation {
-    let prefix_dots = Dots::new(fun_call_prefix).collect::<Vec<_>>();
-    // 0 `dot_count` i.e. `this.foo` in `object.inner.fun()` resolves to `object.inner.foo`
-    // 1 `dot_count` i.e. `this..foo` in `object.inner.fun()` resolves to `object.foo`
-    debug_assert_ne!(dot_count, 0, "A navigation has at least 1 dot");
-    if let Some(new_prefix) = remove_last_components(fun_call_prefix, &prefix_dots, dot_count) {
-        ResolvedNavigation {
-            reached_global: false,
-            name: format!("{new_prefix}.{suffix}"),
-        }
-    } else {
-        ResolvedNavigation {
-            reached_global: true,
-            name: suffix.to_string(),
-        }
-    }
 }
 
 /// Accesses of the variables that are named in a format string, e.g. `%{var}d`
@@ -1022,13 +365,15 @@ fn get_accesses_from_format(
                 //        and we're only interested in marking instance/ref accesses that access multiple global variables.
                 accesses.push(Undetermined {
                     origin: Origin::Global,
+                    name: Some(ResolvedName::direct(RelativeName::global(
+                        RcSubString::from_str(&name),
+                        false,
+                    ))),
                     info: Info {
                         accessed_as: RcSubString::from_str(&name),
                         location: root.location.clone(),
                         kind: kind.clone(),
                     },
-                    force_global_scope: true,
-                    bypass_global_modifier: true,
                 });
             }
         }

@@ -389,6 +389,27 @@ fn symlinks_in_effects_are_followed() {
 }
 
 #[test]
+fn sections_of_nested_imports() {
+    let dir = TempDir::new(&[
+        (
+            "a.jsfx",
+            "desc:a\nimport b.inc\nimport d.inc\n@block\na_block = 1;\n",
+        ),
+        (
+            "b.inc",
+            "import c.inc\n@slider\nb_slider = 1;\n@block\nb_block = 1;\n",
+        ),
+        ("c.inc", "@slider\nc_slider = 1;\n"),
+        ("d.inc", "@slider\nd_slider = 1;\n@sample\nd_sample = 1;\n"),
+    ]);
+    let program = dir.program("a.jsfx", &mut IssueTracker::new());
+    let mut names: Vec<_> = program.scope.variables.keys().collect();
+    names.sort();
+    // Only the first `@slider` that is loaded is used, and imports are loaded after their own imports
+    assert_eq!(names, ["a_block", "c_slider", "d_sample"]);
+}
+
+#[test]
 fn import_without_section() {
     for (source, expected) in [
         ("", true),

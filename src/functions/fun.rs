@@ -2,11 +2,9 @@ use std::rc::Rc;
 
 use crate::access::{Return, ReturnKind};
 use crate::context::MaybeContext;
-use crate::functions::{
-    Arg, ArgIndex, Fun, ModifierKind, global_matches_arg, has_assignment_to_mem_access,
-    identifier_refers_to_fun_ref_arg,
-};
+use crate::functions::{Arg, Fun, ModifierKind, has_assignment_to_mem_access};
 use crate::located_ast::LocatedAst;
+use crate::names::{self, Declarations, DeclaredAs, Resolution};
 use crate::rcsubstring::RcSubString;
 use crate::scopes::FunScope;
 use crate::value::Value;
@@ -18,13 +16,12 @@ use super::FunCall;
 impl Fun {
     /// Returns `None` if `ast_loc` is not a function definition.
     /// Bootstraps a `Fun` that still needs to have symbols/scope collected etc
-    pub fn start_setup(ast_loc: &LocatedAst, fun_calls_in_this_fn: &[FunCall]) -> Option<Self> {
+    pub fn start_setup(ast_loc: &LocatedAst) -> Option<Self> {
         let Ast::Fun {
             identifier,
             args: args_opt,
             modifiers: modifiers_opt,
             uuid,
-            body,
             ..
         } = &ast_loc.ast
         else {
@@ -39,12 +36,6 @@ impl Fun {
             .as_ref()
             .map_or_else(Vec::new, super::args::collect_args);
         let modifiers = super::modifiers::collect_fn_mods(modifiers_opt);
-        // This is incomplete, because write accesses are not yet collected (they are collected in `finish_setup`)
-        let has_side_effects = has_assignment_to_mem_access(body)
-            || fun_calls_in_this_fn
-                .iter()
-                .map(|fun_call| fun_call.fun.as_ref())
-                .any(|fun| fun.is_some_and(|fun| fun.has_side_effects));
         Some(Self {
             name: fun_name.clone(),
             args: args_vec,
@@ -55,7 +46,8 @@ impl Fun {
             is_builtin: false,
             uuid: *uuid,
             scope: FunScope::new(),
-            has_side_effects,
+            // Same
+            has_side_effects: false,
             is_hidden: false,
         })
     }
@@ -94,8 +86,12 @@ impl Fun {
             })
             .collect();
         self.scope.returns = fun_returns;
-        self.has_side_effects =
-            self.has_side_effects || fun_accesses.iter().any(|access| access.info.is_write());
+        self.has_side_effects = has_assignment_to_mem_access(body)
+            || fun_calls_in_this_fn
+                .iter()
+                .filter_map(|fun_call| fun_call.fun.as_ref())
+                .any(|fun| fun.has_side_effects)
+            || fun_accesses.iter().any(|access| access.info.is_write());
         self.context = super::context::collect(fun_calls_in_this_fn, &scope.builtin_vars, &*self);
     }
 
@@ -107,106 +103,26 @@ impl Fun {
         })
     }
 
-    fn find_fun_arg(&self, identifier: &RcSubString) -> Option<(ArgIndex, &Arg)> {
-        self.args
-            .iter()
-            .enumerate()
-            .find(|(_, arg)| arg.name.to_lower() == identifier.to_lower())
-    }
-
-    pub(crate) fn has_modifier_with_arg_name(
-        &self,
-        kind: &ModifierKind,
-        name: &RcSubString,
-    ) -> bool {
-        self.modifiers.get(kind).is_some_and(|mods| {
-            mods.iter().any(|modifier| {
-                modifier
-                    .args
-                    .iter()
-                    .any(|arg| arg.name.to_lower() == name.to_lower())
-            })
-        })
-    }
-
-    fn has_local_var(&self, name: &str) -> bool {
-        let Some(local_mod) = self.modifiers.get(&ModifierKind::Local) else {
-            // No local modifier
-            return false;
-        };
-        let name_lower = name.to_ascii_lowercase();
-        for modifier in local_mod {
-            for arg in &modifier.args {
-                // Note: local variables are considered "ref" by default
-                if arg.name.to_lower() == name_lower {
-                    return true;
-                }
+    /// `declaration` is an index in `Declarations::declared`
+    pub(crate) fn own_var_kind(&self, declaration: usize) -> VarKind {
+        // Arguments are the first ones
+        if declaration < self.args.len() {
+            VarKind::Arg {
+                arg_index: declaration,
             }
-        }
-        false
-    }
-
-    fn find_instance_var(&self, var_name: &RcSubString) -> Option<Option<RcSubString>> {
-        let Some(instance_mods) = self.modifiers.get(&ModifierKind::Instance) else {
-            // No instance modifier
-            return None;
-        };
-        let var_name_lower = var_name.to_ascii_lowercase();
-        for modifier in instance_mods {
-            for arg in &modifier.args {
-                // Note: instance variables can end with a dot
-                // Note: instance variables are considered "ref" by default
-                let arg_name_lower = arg.name.to_lower();
-                if arg_name_lower == var_name_lower {
-                    // No suffix
-                    return Some(None);
-                }
-                if var_name_lower.starts_with(arg_name_lower)
-                    && var_name_lower.chars().nth(arg_name_lower.len()) == Some('.')
-                {
-                    let suffix = var_name.substr(arg_name_lower.len() + ".".len()..);
-                    return Some(Some(suffix));
-                }
-            }
-        }
-        None
-    }
-
-    pub fn find_fun_ref_arg(&self, identifier: &RcSubString) -> Option<(RcSubString, ArgIndex)> {
-        self.args
-            .iter()
-            .enumerate()
-            .find(|(_, arg)| identifier_refers_to_fun_ref_arg(arg, identifier))
-            .and_then(|(arg_index, arg)| {
-                let Some(suffix) = identifier.extract_suffix(&arg.name) else {
-                    unexpected!("{identifier} should start with {}", arg.name);
-                    return None;
-                };
-                Some((suffix, arg_index))
-            })
-    }
-
-    pub fn classify_variable(
-        &self,
-        variable: &RcSubString,
-        bypass_global_modifier: bool,
-    ) -> VarKind {
-        if variable.as_str() == "#" {
-            VarKind::TempString
-        } else if let (true, suffix) = get_suffix_if_this(variable) {
-            VarKind::This { suffix }
-        } else if let Some((suffix, arg_index)) = self.find_fun_ref_arg(variable) {
-            VarKind::RefArg { suffix, arg_index }
-        } else if let Some((arg_index, _)) = self.find_fun_arg(variable) {
-            VarKind::Arg { arg_index }
-        } else if self.has_local_var(variable) {
-            VarKind::Local
-        } else if let Some(suffix) = self.find_instance_var(variable) {
-            VarKind::Instance { suffix }
         } else {
-            VarKind::Global {
-                accessible: bypass_global_modifier || self.global_var_is_accessible(variable),
-            }
+            VarKind::Local
+        }
+    }
+
+    pub fn classify_variable(&self, variable: &RcSubString) -> VarKind {
+        match names::resolve_variable(variable, Some(self)) {
+            Resolution::Own { declaration } => self.own_var_kind(declaration),
+            Resolution::Relative {
+                relative,
+                is_accessible,
+                ..
+            } => VarKind::from_relative_name(&relative, is_accessible),
         }
     }
 
@@ -214,38 +130,43 @@ impl Fun {
     pub fn resolve_value(&self, value: &Value) -> Value {
         value.resolve_names(&|name| {
             matches!(
-                self.classify_variable(name, false),
+                self.classify_variable(name),
                 VarKind::Global { accessible: true }
             )
         })
     }
-
-    pub fn global_var_is_accessible(&self, identifier: &RcSubString) -> bool {
-        let Some(global_mods) = &self.modifiers.get(&ModifierKind::Global) else {
-            // No global modifier, so all global vars are accessible
-            return true;
-        };
-        let flat_global_mods = global_mods
-            .iter()
-            .flat_map(|modifier| &modifier.args)
-            .collect::<Vec<_>>();
-        if flat_global_mods.is_empty() {
-            // All global modifiers have no arg, so no global vars are accessible
-            return false;
-        }
-        // If var is in at least one global modifier, it's accessible
-        flat_global_mods
-            .iter()
-            .any(|arg| global_matches_arg(arg, identifier))
-    }
 }
 
-fn get_suffix_if_this(identifier: &RcSubString) -> (bool, Option<RcSubString>) {
-    if identifier.to_lower() == "this" {
-        (true, None)
-    } else if let Some(prefix) = identifier.strip_prefix_case("this.") {
-        (true, Some(prefix))
-    } else {
-        (false, None)
+impl Declarations for Fun {
+    fn function_name(&self) -> &str {
+        &self.name
+    }
+
+    fn declared(&self) -> impl Iterator<Item = (DeclaredAs, &str)> {
+        let args = self.args.iter().enumerate().map(|(index, arg)| {
+            let kind = DeclaredAs::Param {
+                index,
+                is_namespace: arg.is_ref,
+            };
+            (kind, arg.name.as_str())
+        });
+        let modifiers = self.modifiers.iter().flat_map(|(kind, modifiers)| {
+            let args = modifiers.iter().flat_map(|modifier| &modifier.args);
+            args.map(move |arg| {
+                let kind = match kind {
+                    ModifierKind::Local => DeclaredAs::Local,
+                    ModifierKind::Instance => DeclaredAs::Instance,
+                    ModifierKind::Global => DeclaredAs::Global {
+                        is_namespace: arg.is_ref,
+                    },
+                };
+                (kind, arg.name.as_str())
+            })
+        });
+        args.chain(modifiers)
+    }
+
+    fn restricts_globals(&self) -> bool {
+        self.modifiers.contains_key(&ModifierKind::Global)
     }
 }

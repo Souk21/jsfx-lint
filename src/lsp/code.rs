@@ -10,7 +10,9 @@ use crate::first_pass::section_kind;
 use crate::iterators::lines::Lines;
 use crate::line_table::LineTable;
 use crate::location::{LineCol, Location};
+use crate::names::{Declarations, DeclaredAs, Resolution, is_same_or_child, resolve_variable};
 use crate::program::Program;
+use crate::rcsubstring::RcSubString;
 use crate::section::Chunk;
 use crate::slider_line::{self, SliderId, SliderValue};
 
@@ -241,22 +243,25 @@ impl Function {
     /// Finds the parameter, local or instance variable that an identifier refers to, maybe through one of its children
     /// (e.g. `foo.bar` refers to the parameter `foo*`)
     pub fn declaration(&self, identifier: &str) -> Option<(&Name, ListKind)> {
-        self.lists
-            .iter()
-            .filter(|list| list.kind != ListKind::Global)
-            .flat_map(|list| {
-                list.names
-                    .iter()
-                    .map(move |(name, is_ref)| (list, name, is_ref))
-            })
-            .find(|(list, name, is_ref)| {
-                // The children of other names are global
-                let has_children =
-                    list.kind == ListKind::Instance || (list.kind == ListKind::Params && **is_ref);
-                name.text.eq_ignore_ascii_case(identifier)
-                    || (has_children && is_same_or_child(identifier, &name.text))
-            })
-            .map(|(list, name, _)| (name, list.kind))
+        let (Resolution::Own { declaration }
+        | Resolution::Relative {
+            declaration: Some(declaration),
+            ..
+        }) = resolve_variable(&RcSubString::from_str(identifier), Some(self))
+        else {
+            return None;
+        };
+        self.all_names()
+            .nth(declaration)
+            .map(|(name, _, kind)| (name, kind))
+    }
+
+    /// Including the ones of `global()`. The `bool` is `true` if the name is followed by a `*`.
+    fn all_names(&self) -> impl Iterator<Item = (&Name, bool, ListKind)> {
+        self.lists.iter().flat_map(|list| {
+            let names = list.names.iter();
+            names.map(move |(name, is_ref)| (name, *is_ref, list.kind))
+        })
     }
 
     fn owns(&self, identifier: &str) -> bool {
@@ -276,13 +281,32 @@ impl Function {
     }
 }
 
-/// Whether `identifier` is `parent`, or starts with `parent.`
-pub fn is_same_or_child(identifier: &str, parent: &str) -> bool {
-    identifier
-        .split_at_checked(parent.len())
-        .is_some_and(|(start, rest)| {
-            start.eq_ignore_ascii_case(parent) && (rest.is_empty() || rest.starts_with('.'))
-        })
+impl Declarations for Function {
+    fn function_name(&self) -> &str {
+        self.name.as_ref().map_or("", |name| &name.text)
+    }
+
+    fn declared(&self) -> impl Iterator<Item = (DeclaredAs, &str)> {
+        // Parameters are always the first ones
+        self.all_names()
+            .enumerate()
+            .map(|(index, (name, is_namespace, kind))| {
+                let kind = match kind {
+                    ListKind::Params => DeclaredAs::Param {
+                        index,
+                        is_namespace,
+                    },
+                    ListKind::Local => DeclaredAs::Local,
+                    ListKind::Instance => DeclaredAs::Instance,
+                    ListKind::Global => DeclaredAs::Global { is_namespace },
+                };
+                (kind, name.text.as_str())
+            })
+    }
+
+    fn restricts_globals(&self) -> bool {
+        self.lists.iter().any(|list| list.kind == ListKind::Global)
+    }
 }
 
 /// Symbols found in the code of a section

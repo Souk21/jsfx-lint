@@ -18,23 +18,23 @@ pub enum WalkSignal<'a> {
 }
 
 impl WalkSignal<'_> {
-    pub fn is_entering_function(&self) -> bool {
-        matches!(
-            self,
-            WalkSignal::Enter(LocatedAst {
-                ast: Ast::Fun { .. },
-                ..
-            })
-        )
-    }
-    pub fn is_exiting_function(&self) -> Option<(&LocatedAst, &LocatedAst)> {
+    pub const fn is_entering_function(&self) -> Option<&LocatedAst> {
         match self {
-            WalkSignal::Exit(
+            WalkSignal::Enter(
                 ast_loc @ LocatedAst {
-                    ast: Ast::Fun { body, .. },
+                    ast: Ast::Fun { .. },
                     ..
                 },
-            ) => Some((ast_loc, body)),
+            ) => Some(ast_loc),
+            _ => None,
+        }
+    }
+    pub fn is_exiting_function(&self) -> Option<&LocatedAst> {
+        match self {
+            WalkSignal::Exit(LocatedAst {
+                ast: Ast::Fun { body, .. },
+                ..
+            }) => Some(body),
             _ => None,
         }
     }

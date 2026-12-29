@@ -7,14 +7,16 @@ use std::rc::Rc;
 use lsp_types::{Position, Range as LspRange};
 
 use super::code::{
-    Call, Code, Function, List, ListKind, Name, SectionRange, Slider, find_position,
-    is_same_or_child, parse_code, parse_sliders, split_sections,
+    Call, Code, Function, List, ListKind, Name, SectionRange, Slider, find_position, parse_code,
+    parse_sliders, split_sections,
 };
 use super::position as lsp_position;
 use super::program_symbols::Linked;
-use crate::functions::{Fun, match_arg_count, match_min_max};
+use crate::functions::{Fun, match_arg_count};
 use crate::line_table::LineTable;
+use crate::names::{FoundFunction, FunctionSearch, is_same_or_child, resolve_call};
 use crate::options::{OptionInfo, find_option, option_names_in_metas};
+use crate::rcsubstring::RcSubString;
 use crate::variables::BuiltinVar;
 use crate::{BUILTIN_KEYWORDS, get_builtin_funs, get_builtin_vars};
 
@@ -308,7 +310,9 @@ impl<'a> Document<'a> {
             }
             OccurrenceKind::Listed(_) => self.resolve_variable(&name.text, None),
             OccurrenceKind::Variable => self.resolve_variable(&name.text, function),
-            OccurrenceKind::Call { param_count } => self.find_function(name, param_count, code),
+            OccurrenceKind::Call { param_count } => {
+                self.find_function(name, param_count, code, function)
+            }
         }
     }
 
@@ -360,12 +364,13 @@ impl<'a> Document<'a> {
         })
     }
 
-    /// Same order as `find_matching_function`
+    /// `caller` is the function that contains the call
     fn find_function<'b>(
         &'b self,
         call: &'b Name,
         param_count: usize,
         code: &Code,
+        caller: Option<&Function>,
     ) -> Option<Symbol<'b>> {
         type Candidate<'b> = (Option<&'b String>, &'b Name, &'b Function);
         fn functions_of(code: &Code) -> impl Iterator<Item = Candidate<'_>> {
@@ -379,47 +384,21 @@ impl<'a> Document<'a> {
         if loop_keyword(called).is_some() {
             return None;
         }
-        let matches_count = |function: &Function| {
-            let params = |list: &&List| list.kind == ListKind::Params;
-            let list = function.lists.iter().find(params);
-            let count = list.map_or(0, |list| list.names.len());
-            match_min_max(param_count, count, count)
-        };
-        let has_name = |name: &Name| name.text.eq_ignore_ascii_case(called);
-        // e.g. `foo.bar()` calls `bar` on `foo`
-        let is_method = |name: &Name| {
-            let start = called.len().checked_sub(name.text.len());
-            start
-                .and_then(|start| called.split_at_checked(start))
-                .is_some_and(|(object, method)| {
-                    object.len() > 1
-                        && object.ends_with('.')
-                        && method.eq_ignore_ascii_case(&name.text)
-                })
-        };
-        let to_symbol = |(path, name, function): &Candidate<'b>| Symbol::Function {
-            path: *path,
+        let target = resolve_call(&RcSubString::from_str(called), caller).name;
+        let to_symbol = |(path, name, function): Candidate<'b>| Symbol::Function {
+            path,
             name,
             function,
         };
-        let find_exact = |candidates: &[Candidate<'b>], any_count: bool| {
-            candidates
-                .iter()
-                .find(|(_, name, function)| {
-                    has_name(name) && (any_count || matches_count(function))
-                })
-                .map(to_symbol)
-        };
-        // The longest name wins, then the first candidate (`max_by_key` returns the last one)
-        let find_method = |candidates: &[Candidate<'b>], any_count: bool| {
-            candidates
-                .iter()
-                .rev()
-                .filter(|(_, name, function)| {
-                    is_method(name) && (any_count || matches_count(function))
-                })
-                .max_by_key(|(_, name, _)| name.text.len())
-                .map(to_symbol)
+        let search = |candidates: Vec<Candidate<'b>>| {
+            let functions = candidates.into_iter().map(|candidate| {
+                let (_, name, function) = candidate;
+                let params = |list: &&List| list.kind == ListKind::Params;
+                let list = function.lists.iter().find(params);
+                let count = list.map_or(0, |list| list.names.len());
+                (name.text.as_str(), count, candidate)
+            });
+            FunctionSearch::new(&target, param_count).find(functions)
         };
 
         // Functions can only call the ones that are defined before them, in the same section or in @init
@@ -452,17 +431,23 @@ impl<'a> Document<'a> {
                 .find(|fun| any_count || match_arg_count(param_count, &fun.args))
                 .map(|fun| Symbol::BuiltinFunction(&fun.name))
         };
-        find_exact(&callable, false)
-            .or_else(|| builtin(false))
-            .or_else(|| find_method(&callable, false))
-            .or_else(|| find_exact(&callable, true))
-            .or_else(|| find_method(&callable, true))
+        let with_wrong_count = match search(callable) {
+            FoundFunction::Exact(found) => return Some(to_symbol(found)),
+            FoundFunction::WrongParamCount(found) => Some(found),
+            FoundFunction::None => None,
+        };
+        builtin(false)
+            .or_else(|| with_wrong_count.map(to_symbol))
             .or_else(|| builtin(true))
             .or_else(|| {
                 // It can't be called from here, which is an error, but it's still useful to find it
                 let codes = self.codes.iter().chain(self.linked.codes());
-                let all: Vec<_> = codes.flat_map(functions_of).collect();
-                find_exact(&all, true).or_else(|| find_method(&all, true))
+                match search(codes.flat_map(functions_of).collect()) {
+                    FoundFunction::Exact(found) | FoundFunction::WrongParamCount(found) => {
+                        Some(to_symbol(found))
+                    }
+                    FoundFunction::None => None,
+                }
             })
     }
 }

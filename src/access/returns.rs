@@ -78,8 +78,7 @@ impl Return {
                     accessed_as: name.clone(),
                     kind,
                 },
-                force_global_scope: false,
-                bypass_global_modifier: false,
+                name: None,
             }),
             ReturnKind::Value(_) => None,
         }

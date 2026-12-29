@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     File,
-    functions::{self, Fun, FunCall},
+    functions::{Fun, FunCall},
     grammar,
     located_ast::LocatedAst,
     rcsubstring::RcSubString,
@@ -43,80 +43,6 @@ impl Section {
             fun_calls: Vec::new(),
             uuid_to_fun_calls: HashMap::new(),
         }
-    }
-
-    pub fn find_inexact_obj_function(&self, name: &str) -> Option<Rc<Fun>> {
-        let mut longest = None;
-        let mut longest_len = 0;
-        // Iterating from latest decl to earlier ones
-        // So keep the first match, as another match with same len will be a shadowed fn
-        for f in self.fun_defs.iter().rev() {
-            if f.name.len() <= longest_len {
-                continue;
-            }
-            // name must be long enough to contain function name (and the dot, hence the + 1)
-            if name.len() <= f.name.len() + 1 {
-                continue;
-            }
-            // name needs to end with '.' + function name
-            if !name
-                .to_ascii_lowercase()
-                .ends_with(&format!(".{}", f.name.to_lower()))
-            {
-                continue;
-            }
-            longest = Some(f);
-            longest_len = f.name.len();
-        }
-        longest.cloned()
-    }
-
-    pub fn find_exact_obj_function(&self, name: &str, param_count: usize) -> Option<Rc<Fun>> {
-        let mut longest = None;
-        let mut longest_len = 0;
-        // Iterating from latest decl to earlier ones
-        // So keep the first match, as another match with same len will be a shadowed fn
-        for f in self.fun_defs.iter().rev() {
-            if f.name.len() <= longest_len {
-                continue;
-            }
-            // name must be long enough to contain function name (and the dot, hence the + 1)
-            if name.len() <= f.name.len() + 1 {
-                continue;
-            }
-            // name needs to end with '.' + function name
-            if !name
-                .to_ascii_lowercase()
-                .ends_with(&format!(".{}", f.name.to_lower()))
-            {
-                continue;
-            }
-            // verify argument/params count
-            if functions::match_arg_count(param_count, &f.args) {
-                longest = Some(f);
-                longest_len = f.name.len();
-            }
-        }
-        longest.cloned()
-    }
-
-    pub fn find_exact_function(&self, name: &str, param_count: usize) -> Option<Rc<Fun>> {
-        self.fun_defs
-            .iter()
-            .rev()
-            .find(|f| {
-                let arg_matches = functions::match_arg_count(param_count, &f.args);
-                f.name.to_lower() == name.to_ascii_lowercase() && arg_matches
-            })
-            .cloned()
-    }
-
-    pub fn find_inexact_function(&self, name: &str) -> Option<Rc<Fun>> {
-        self.fun_defs
-            .iter()
-            .rev()
-            .find(|fun| fun.name.to_lower() == name.to_ascii_lowercase())
-            .cloned()
     }
 
     pub fn print_ast(&self, indent: usize) {

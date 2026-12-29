@@ -264,6 +264,9 @@ mod tests {
             source.replace("b.set", "^b.set")
         ));
         check("@init\nfunction ^set() (0);\nfunction f() (this.|set());");
+        // `b` is the parameter, so it's not the start of the name of the function
+        let source = source.replacen("set", "^set", 1);
+        check(&format!("{source}function f(b*) (b.s|et(1));"));
     }
 
     #[test]

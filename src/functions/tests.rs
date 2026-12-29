@@ -70,7 +70,7 @@ fn matches_instance_arg() {
         .fun_calls
         .first()
         .unwrap();
-    assert!(fun_call.name_matches_instance_arg);
+    assert!(fun_call.matches_instance_arg());
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn non_match_instance_arg() {
         .fun_calls
         .first()
         .unwrap();
-    assert!(!fun_call.name_matches_instance_arg);
+    assert!(!fun_call.matches_instance_arg());
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn with_prefix() {
         .fun_calls
         .first()
         .unwrap();
-    assert!(fun_call.name_matches_instance_arg);
+    assert!(fun_call.matches_instance_arg());
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn partial() {
         .fun_calls
         .first()
         .unwrap();
-    assert!(fun_call.name_matches_instance_arg);
+    assert!(fun_call.matches_instance_arg());
 }
 #[test]
 fn almost_partial() {
@@ -157,5 +157,5 @@ fn almost_partial() {
         .fun_calls
         .first()
         .unwrap();
-    assert!(!fun_call.name_matches_instance_arg);
+    assert!(!fun_call.matches_instance_arg());
 }

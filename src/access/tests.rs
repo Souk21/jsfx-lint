@@ -1,5 +1,5 @@
 #![cfg(test)]
-use crate::access::{Origin, OriginDetails};
+use crate::access::Origin;
 use crate::file::File;
 use crate::{IssueKind, access};
 use indoc::indoc;
@@ -541,13 +541,7 @@ fn origin() {
         .get("object.bar")
         .expect("Variable 'object.bar' should exist")
         .accesses[0];
-    assert!(
-        matches!(foo_access.origin, Origin::This(OriginDetails {uuid,..}) if uuid == foo_access.uuid)
-    );
-    assert!(
-        matches!(bob_access.origin, Origin::This(OriginDetails {uuid,..}) if uuid == foo_access.uuid)
-    );
-    assert!(
-        matches!(top_access.origin, Origin::This(OriginDetails {uuid,..}) if uuid == foo_access.uuid)
-    );
+    assert!(matches!(foo_access.origin, Origin::This(uuid) if uuid == foo_access.uuid));
+    assert!(matches!(bob_access.origin, Origin::This(uuid) if uuid == foo_access.uuid));
+    assert!(matches!(top_access.origin, Origin::This(uuid) if uuid == foo_access.uuid));
 }

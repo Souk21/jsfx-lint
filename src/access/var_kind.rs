@@ -3,24 +3,12 @@ use crate::rcsubstring::RcSubString;
 #[derive(Debug)]
 pub enum VarKind {
     TempString,
-    This {
-        /// Suffix of the variable after the "this." prefix.
-        /// Examples:
-        ///  - `this.foo` -> `Some("foo")`
-        ///  - `this` -> None
-        ///  - `this..foo` -> `Some(".foo")`
-        suffix: Option<RcSubString>,
-    },
-    Instance {
-        /// Suffix of the variable after the instance name without the dot.
-        /// Examples:
-        /// - `instance(foo)` and `foo` -> `None`
-        /// - `instance(foo)` and `foo.bar` -> `Some("bar")`
-        /// - `instance(foo)` and `foo.inner.bar` -> `Some("inner.bar")`
-        suffix: Option<RcSubString>,
-    },
+    /// `this`, or a name that starts with `this.`
+    This,
+    /// Name that is in an `instance()` modifier, or that starts with one of its names and a dot
+    Instance,
     RefArg {
-        /// Suffix of the variable after the argument name, with the dot.
+        /// What is after the argument name and the dot. Empty if there is nothing.
         suffix: RcSubString,
         arg_index: usize,
     },

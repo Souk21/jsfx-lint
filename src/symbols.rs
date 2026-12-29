@@ -1,6 +1,4 @@
-use std::{collections::HashMap, rc::Rc};
-
-use uuid::Uuid;
+use std::rc::Rc;
 
 use crate::access;
 use crate::first_pass::FirstPass;
@@ -36,20 +34,6 @@ pub fn collect(first_pass: &mut FirstPass) -> GlobalScope {
     scope
 }
 
-/// Add a function call to a section
-/// Note: Because of where this function is used, it's not practical to mutably borrow the full `section`.
-/// Hence, `section.fun_calls` and `section.uuid_to_fun_calls` are borrowed separately.
-fn add_fun_call_to_section(
-    fun_call: FunCall,
-    fun_calls: &mut Vec<Rc<FunCall>>,
-    uuid_to_fun_calls: &mut HashMap<Uuid, Rc<FunCall>>,
-) -> Rc<FunCall> {
-    let fun_call_rc = Rc::new(fun_call);
-    fun_calls.push(fun_call_rc.clone());
-    uuid_to_fun_calls.insert(fun_call_rc.uuid, fun_call_rc.clone());
-    fun_call_rc
-}
-
 fn collect_section(
     section: &mut Section,
     init_section: &Option<Section>,
@@ -57,59 +41,43 @@ fn collect_section(
     scope: &mut GlobalScope,
 ) {
     for chunk in &section.chunks {
-        let mut fun_calls_in_this_fn: Vec<FunCall> = Vec::new();
-        let mut is_in_fn = false;
+        // The function that is being visited, and its calls
+        let mut current: Option<(Fun, Vec<Rc<FunCall>>)> = None;
         let Some(root) = chunk.ast.as_ref() else {
             // Chunk was not fully parsed, skip it
             continue;
         };
         for ast_sig in AstWalkSignal::new(root) {
-            if ast_sig.is_entering_function() {
-                is_in_fn = true;
-            } else if let Some((fun_ast, body_ast)) = ast_sig.is_exiting_function() {
-                is_in_fn = false;
-                let Some(mut fun) = Fun::start_setup(fun_ast, &fun_calls_in_this_fn) else {
-                    fun_calls_in_this_fn.clear();
+            if let Some(fun_ast) = ast_sig.is_entering_function() {
+                current = Fun::start_setup(fun_ast).map(|fun| (fun, Vec::new()));
+            } else if let Some(body) = ast_sig.is_exiting_function() {
+                let Some((mut fun, fun_calls)) = current.take() else {
                     continue;
                 };
-                let mut fun_calls = Vec::new();
-                // Finish setup for function calls in this function
-                for mut fun_call in fun_calls_in_this_fn.drain(..) {
-                    fun_call.finish_setup(Some(&fun));
-                    let fun_call_rc = add_fun_call_to_section(
-                        fun_call,
-                        &mut section.fun_calls,
-                        &mut section.uuid_to_fun_calls,
-                    );
-                    fun_calls.push(fun_call_rc);
-                }
-                fun.finish_setup(body_ast, section, &fun_calls, scope);
+                fun.finish_setup(body, section, &fun_calls, scope);
                 let fun = Rc::new(fun);
                 section.fun_defs.push(fun.clone());
-                section.uuid_to_fun_defs.insert(fun.uuid, fun.clone());
+                section.uuid_to_fun_defs.insert(fun.uuid, fun);
             } else if let Some((id, params, uuid)) = ast_sig.is_entering_fun_call() {
-                let Some(mut fun_call) = FunCall::start_setup(
+                let parent_fun = current.as_ref().map(|(fun, _)| fun);
+                let Some(fun_call) = FunCall::new(
                     params,
                     id,
                     section,
                     init_section,
                     builtins,
-                    is_in_fn,
+                    parent_fun,
                     uuid,
                 ) else {
                     continue;
                 };
-                if is_in_fn {
-                    // Wait for the outer function to be fully parsed to finish setup
-                    fun_calls_in_this_fn.push(fun_call);
-                } else {
-                    // Function call is top level, no need to wait for surrounding scope
-                    fun_call.finish_setup(None);
-                    add_fun_call_to_section(
-                        fun_call,
-                        &mut section.fun_calls,
-                        &mut section.uuid_to_fun_calls,
-                    );
+                let fun_call = Rc::new(fun_call);
+                section.fun_calls.push(fun_call.clone());
+                section
+                    .uuid_to_fun_calls
+                    .insert(fun_call.uuid, fun_call.clone());
+                if let Some((_, fun_calls)) = &mut current {
+                    fun_calls.push(fun_call);
                 }
             }
         }
