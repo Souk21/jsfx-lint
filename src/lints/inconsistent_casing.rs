@@ -32,7 +32,7 @@ fn instance_arg_casing(program: &Program, issues: &mut IssueTracker) {
                                 .accessed_as
                                 .strip_prefix_case(&format!("{}.", arg.name.as_str()))
                                 .is_some()
-                                && &access.info.accessed_as[..arg.name.len()] != arg.name.as_str();
+                                && !access.info.accessed_as.starts_with(arg.name.as_str());
                             if without_suffix || with_suffix {
                                 issues.add(
                                     IssueKind::InconsistentCasing,

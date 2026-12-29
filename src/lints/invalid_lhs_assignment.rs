@@ -52,10 +52,10 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                             );
                         }
                         Ast::FunCall { name, .. } => {
-                            let identifier = name
-                                .ast
-                                .identifier()
-                                .expect("FnCall name is not an identifier");
+                            let Some(identifier) = name.ast.identifier() else {
+                                unexpected!("Expected an identifier, got {}", name.ast);
+                                continue;
+                            };
                             // It's allowed to do `spl(0) += spl(1)` or `slider(1) = 2;`
                             if identifier.to_lower() != "spl" && identifier.to_lower() != "slider" {
                                 issues.add(

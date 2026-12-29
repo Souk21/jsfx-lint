@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 pub const MAX_TRACK_CHANNEL_COUNT: usize = 128;
 pub const MAX_SLIDER_COUNT: usize = 256;
+pub const SECTION_KINDS: [&str; 6] = ["init", "sample", "block", "slider", "serialize", "gfx"];
 pub const SEVERITIES: [&str; 4] = ["silent", "style", "warning", "error"];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -150,13 +151,29 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
 
 fn generate_globals() -> Result<(), Box<dyn std::error::Error>> {
     let mut writer = get_writer("globals.rs")?;
+    let section_kinds = SECTION_KINDS;
     let globals = quote! {
         pub const MAX_TRACK_CHANNEL_COUNT: usize = #MAX_TRACK_CHANNEL_COUNT;
         pub const MAX_SLIDER_COUNT: usize = #MAX_SLIDER_COUNT;
-        pub const SECTION_KINDS: [&str; 6] = ["init", "sample", "block", "slider", "serialize", "gfx"];
+        pub const SECTION_KINDS: [&str; 6] = [#(#section_kinds),*];
     };
     write!(writer, "{}", globals)?;
     Ok(())
+}
+
+/// Parses comma separated contexts from `data/`, e.g. `"init", "gfx"`
+fn parse_contexts<'a>(contexts: &'a str, line: &str) -> Result<Vec<&'a str>, String> {
+    contexts
+        .split(',')
+        .map(|context| {
+            let context = context.trim().trim_matches('"');
+            if SECTION_KINDS.contains(&context) {
+                Ok(context)
+            } else {
+                Err(format!("Unknown context '{context}' in data/: {line}"))
+            }
+        })
+        .collect()
 }
 
 fn generate_variables() -> Result<(), Box<dyn std::error::Error>> {
@@ -191,13 +208,15 @@ fn generate_variables() -> Result<(), Box<dyn std::error::Error>> {
             } else if parsing_rw && char == 'w' {
                 writable = true;
             } else if !parsing_rw && name.is_some() {
-                let parsed_contexts = if line[last_index..line.len()].trim().starts_with('-') {
+                let parsed_contexts = if let Some(excluded) =
+                    line[last_index..].trim().strip_prefix('-')
+                {
+                    if parse_contexts(excluded, line)? != ["init"] {
+                        return Err(format!("Only -\"init\" is supported in data/: {line}").into());
+                    }
                     vec!["sample", "block", "slider", "serialize", "gfx"]
                 } else {
-                    line[last_index..line.len()]
-                        .split(',')
-                        .map(|context_str| context_str.trim().trim_matches('"'))
-                        .collect()
+                    parse_contexts(&line[last_index..], line)?
                 };
                 contexts = Some(quote! {
                     vec![#(#parsed_contexts),*]
@@ -287,6 +306,7 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
         let mut optional = false;
         let mut contexts: Option<Vec<&str>> = None;
         let mut has_side_effects = false;
+        let functions_count = functions.len();
         for (index, char) in line.char_indices() {
             if index == 0 && char == '*' {
                 has_side_effects = true;
@@ -326,12 +346,7 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let context_str = &line[parsed_until..line.len()].trim();
                 if !context_str.is_empty() {
-                    contexts = Some(
-                        context_str
-                            .split(',')
-                            .map(|context| context.trim().trim_matches('"'))
-                            .collect(),
-                    );
+                    contexts = Some(parse_contexts(context_str, line)?);
                 }
                 let contexts = if let Some(contexts) = &contexts {
                     quote! {
@@ -363,6 +378,9 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
                 parsed_until = index + 1;
                 continue;
             }
+        }
+        if functions.len() == functions_count {
+            return Err(format!("Invalid function in data/functions: {line}").into());
         }
     }
     let result = quote! {

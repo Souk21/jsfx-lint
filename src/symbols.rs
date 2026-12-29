@@ -68,7 +68,10 @@ fn collect_section(
                 is_in_fn = true;
             } else if let Some((fun_ast, body_ast)) = ast_sig.is_exiting_function() {
                 is_in_fn = false;
-                let mut fun = Fun::start_setup(fun_ast, &fun_calls_in_this_fn);
+                let Some(mut fun) = Fun::start_setup(fun_ast, &fun_calls_in_this_fn) else {
+                    fun_calls_in_this_fn.clear();
+                    continue;
+                };
                 let mut fun_calls = Vec::new();
                 // Finish setup for function calls in this function
                 for mut fun_call in fun_calls_in_this_fn.drain(..) {
@@ -85,7 +88,7 @@ fn collect_section(
                 section.fun_defs.push(fun.clone());
                 section.uuid_to_fun_defs.insert(fun.uuid, fun.clone());
             } else if let Some((id, params, uuid)) = ast_sig.is_entering_fun_call() {
-                let mut fun_call = FunCall::start_setup(
+                let Some(mut fun_call) = FunCall::start_setup(
                     params,
                     id,
                     section,
@@ -93,7 +96,9 @@ fn collect_section(
                     builtins,
                     is_in_fn,
                     uuid,
-                );
+                ) else {
+                    continue;
+                };
                 if is_in_fn {
                     // Wait for the outer function to be fully parsed to finish setup
                     fun_calls_in_this_fn.push(fun_call);

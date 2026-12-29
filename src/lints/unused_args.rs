@@ -40,7 +40,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 let unread_arg = !arg.is_ref && !read;
                 let unused = unused_ref || unread_arg;
                 if unused {
-                    let location = arg.location.as_ref().expect("Arg should have a Location");
+                    let location = arg.location.as_ref();
                     issues.add(
                         IssueKind::ArgNeverRead,
                         location,

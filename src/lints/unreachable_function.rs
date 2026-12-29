@@ -8,10 +8,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 &fun_def.name,
                 &fun_def.args,
                 issues,
-                fun_def
-                    .location
-                    .as_ref()
-                    .expect("All non-builtin functions should have a location."),
+                fun_def.location.as_ref(),
             );
         }
     }
@@ -21,7 +18,7 @@ fn warn_unreachable_loop_while_fn(
     identifier: &str,
     args_vec: &[Arg],
     issues: &mut IssueTracker,
-    location: &Location,
+    location: Option<&Location>,
 ) {
     if identifier.eq_ignore_ascii_case("while") && args_vec.len() <= 1 {
         let arg = args_vec.first().map_or("", |a| a.name.as_str());
@@ -32,7 +29,11 @@ fn warn_unreachable_loop_while_fn(
         );
     }
     if identifier.eq_ignore_ascii_case("loop") && args_vec.len() == 2 {
-        let arg_list = format!("{}, {}", args_vec[0].name, args_vec[1].name);
+        let arg_list = args_vec
+            .iter()
+            .map(|arg| arg.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         issues.add(
             IssueKind::UnreachableFunction,
             location,

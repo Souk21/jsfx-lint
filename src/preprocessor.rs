@@ -1,8 +1,8 @@
 use std::ops::Range;
 
-use regex::Regex;
+use std::error::Error;
 
-use crate::file::File;
+use crate::{file::File, static_regex::static_regex};
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Chunk {
@@ -12,25 +12,24 @@ pub struct Chunk {
 }
 
 /// Preprocess `source` and return `(processed_source, chunks)`.
-pub fn preprocess(source: &str) -> (String, Vec<Chunk>) {
+pub fn preprocess(source: &str) -> Result<(String, Vec<Chunk>), Box<dyn Error>> {
     // This function preprocess file chunk by chunk, to be able to know the delta of each chunk.
     // Each pass pre-process from the beginning of the file to the beginning of next chunk, or EOF if it's the last chunk.
     // e.g. if there are 3 pp blocks in a file, `eel_pp` will be called 3 times.
     let mut chunks: Vec<Chunk> = Vec::new();
     let pp_ranges = collect_preprocessor_ranges(source);
     let mut final_pass = None;
-    for i in 0..pp_ranges.len() {
-        let pp_range = &pp_ranges[i];
+    for (i, pp_range) in pp_ranges.iter().enumerate() {
         let next_pp_range = pp_ranges.get(i + 1);
         // Preprocess only until the start of the next chunk (or EOF)
         let to_process_end = next_pp_range.map_or(source.len(), |next_chunk| next_chunk.start);
         // What's between the end of the chunk and the beginning of the next chunk (or EOF)
-        let epilogue = &source[pp_range.end..to_process_end];
-        let to_process = &source[..to_process_end];
-        let processed = File::preprocess_str(to_process);
+        let epilogue = source.get(pp_range.end..to_process_end).unwrap_or_default();
+        let to_process = source.get(..to_process_end).unwrap_or_default();
+        let processed = File::preprocess_str(to_process)?;
         // Will be 0 if the epilogue is longer than the processed string
         let epilogue_start_in_processed = processed.len().saturating_sub(epilogue.len());
-        let found = &processed[epilogue_start_in_processed..] == epilogue;
+        let found = processed.ends_with(epilogue);
         let prev_chunk = chunks.last();
         let new_start = prev_chunk.map_or(pp_range.start, |prev_chunk| {
             prev_chunk.processed.end + prev_chunk.epilogue_len
@@ -50,12 +49,12 @@ pub fn preprocess(source: &str) -> (String, Vec<Chunk>) {
         }
         final_pass = Some(processed);
     }
-    (final_pass.unwrap_or_else(|| String::from(source)), chunks)
+    Ok((final_pass.unwrap_or_else(|| String::from(source)), chunks))
 }
 
 fn collect_preprocessor_ranges(source: &str) -> Vec<Range<usize>> {
     // "(?s)" makes "." match newlines
-    let regex = Regex::new(r"(?s)<\?.*?\?>").unwrap();
+    let regex = static_regex(r"(?s)<\?.*?\?>");
     regex.find_iter(source).map(|m| m.range()).collect()
 }
 
@@ -130,7 +129,7 @@ mod tests {
         let block = r#"<? printf("c = 3;") ?>"#;
         let epilogue = "\nd = 4;";
         let source = format!("{prelude}{block}{epilogue}");
-        let (processed, chunks) = preprocess(&source);
+        let (processed, chunks) = preprocess(&source).unwrap();
         assert_eq!(processed, "a += 1;\nb += 2;\nc = 3;\nd = 4;");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, prelude.len());
@@ -142,7 +141,7 @@ mod tests {
     #[test]
     fn lonely_block() {
         let source = r#"<? printf("a = 1;"); ?>"#;
-        let (processed, chunks) = preprocess(source);
+        let (processed, chunks) = preprocess(source).unwrap();
         assert_eq!(processed, "a = 1;");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, 0);
@@ -159,7 +158,7 @@ mod tests {
         let block2 = r#"<? printf("e = 5;") ?>"#;
         let epilogue = "\nf = 6;";
         let source = format!("{prelude}{block1}{inter}{block2}{epilogue}");
-        let (processed, chunks) = preprocess(&source);
+        let (processed, chunks) = preprocess(&source).unwrap();
         assert_eq!(
             processed,
             "a += 1;\nb += 2;\nc = 3;\nd = 4;\ne = 5;\nf = 6;"
@@ -198,7 +197,7 @@ mod tests {
         let block = "<? _suppress = 1; ?>";
         let epilogue = "\nb = 2;";
         let source = format!("{prelude}{block}{epilogue}");
-        let (processed, chunks) = preprocess(&source);
+        let (processed, chunks) = preprocess(&source).unwrap();
         assert_eq!(processed, "a = 1;\n");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, prelude.len());
@@ -215,7 +214,7 @@ mod tests {
         let block2 = "<? _suppress = 0; ?>";
         let epilogue = "\nc = 3;";
         let source = format!("{prelude}{block1}{inter}{block2}{epilogue}");
-        let (processed, chunks) = preprocess(&source);
+        let (processed, chunks) = preprocess(&source).unwrap();
         assert_eq!(processed, "a = 1;\n\nc = 3;");
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].raw.start, prelude.len());
@@ -241,7 +240,7 @@ mod tests {
         let epilogue = "\nc = 3;";
         let source = format!("{prelude}{block}{epilogue}");
         let expected_block = "b = 2;\n".repeat(100);
-        let (processed, chunks) = preprocess(&source);
+        let (processed, chunks) = preprocess(&source).unwrap();
         assert_eq!(processed, format!("{prelude}{expected_block}{epilogue}"));
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, prelude.len());

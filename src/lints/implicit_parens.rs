@@ -15,7 +15,10 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 else {
                     continue;
                 };
-                let fn_name = identifier.ast.identifier().expect("Fn without identifier");
+                let Some(fn_name) = identifier.ast.identifier() else {
+                    unexpected!("Expected an identifier, got {}", identifier.ast);
+                    continue;
+                };
                 if !parens {
                     // Function definition without parenthesis
                     // e.g. function foo local(bar) ( 0; )

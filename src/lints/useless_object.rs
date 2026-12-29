@@ -33,10 +33,10 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 // Builtin function
                 continue;
             };
-            let called_fun_section = program
-                .sections
-                .get(called_fun_section)
-                .expect("Called function section not found");
+            let Some(called_fun_section) = program.sections.get(called_fun_section) else {
+                unexpected!("Section of {}() not found", called_fun.name);
+                continue;
+            };
             let used_as_full_name_fun_call = called_fun_section.fun_calls.iter().any(|called_fun_section_fun_call| {
                 let is_called_from_fun = matches!(called_fun_section_fun_call.depth, Depth::Nested { parent_fun } if parent_fun == called_fun.uuid);
                 is_called_from_fun && called_fun_section_fun_call.name_matches_instance_arg

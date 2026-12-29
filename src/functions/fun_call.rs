@@ -49,7 +49,10 @@ impl FunCall {
                 self.accessed_as
                     .as_str()
                     .strip_prefix(&format!("{prefix}."))
-                    .expect("Function name doesn't start with prefix")
+                    .unwrap_or_else(|| {
+                        unexpected!("{} should start with {prefix}", self.accessed_as);
+                        self.accessed_as.as_str()
+                    })
             },
         )
     }
@@ -65,13 +68,11 @@ impl FunCall {
         let mut var_names = Vec::new();
         let called_fun = self.fun.as_ref()?;
         let arg = called_fun.args.get(arg_index)?;
-        if arg_index >= self.params.len() {
-            // Not enough params
-            return None;
-        }
+        // `None` if there are not enough params
+        let params = self.params.get(arg_index)?;
         // If arg is "...", access all params with `index >= arg_index`
         if arg.name.as_str() == "..." {
-            for params in &self.params[arg_index..] {
+            for params in self.params.iter().skip(arg_index) {
                 for param in params {
                     if let ParamKind::Identifier { name: param_name } = &param.kind {
                         var_names.push(format!("{param_name}{suffix}"));
@@ -81,7 +82,6 @@ impl FunCall {
             return Some(var_names);
         }
 
-        let params = self.params.get(arg_index).expect("Param not found");
         for param in params {
             let ParamKind::Identifier { name: param_name } = &param.kind else {
                 // param is a value and not a namespace, and this error was reported earlier
@@ -92,6 +92,7 @@ impl FunCall {
         Some(var_names)
     }
 
+    /// Returns `None` if `id` is not an identifier
     pub fn start_setup(
         params: &Option<Vec<LocatedAst>>,
         id: &LocatedAst,
@@ -100,12 +101,12 @@ impl FunCall {
         builtins: &[Rc<Fun>],
         is_in_fn: bool,
         uuid: &uuid::Uuid,
-    ) -> Self {
+    ) -> Option<Self> {
         let param_count = params.as_ref().map_or(0, Vec::len);
-        let name = id
-            .ast
-            .identifier()
-            .expect("Non identifier in identifier position");
+        let Some(name) = id.ast.identifier() else {
+            unexpected!("Expected an identifier, got {}", id.ast);
+            return None;
+        };
 
         let super::MatchingFun {
             fun: called_fun,
@@ -114,7 +115,7 @@ impl FunCall {
 
         let params_vec = called_fun
             .as_ref()
-            .map_or_else(Vec::new, |fun| super::params::collect(params, fun));
+            .map_or_else(Vec::new, |_| super::params::collect(params));
 
         let depth = if is_in_fn {
             Depth::Undetermined
@@ -122,7 +123,7 @@ impl FunCall {
             Depth::TopLevel
         };
 
-        Self {
+        Some(Self {
             uuid: *uuid,
             fun: called_fun,
             params: params_vec,
@@ -132,7 +133,7 @@ impl FunCall {
             depth,
             name_matches_global_arg: false,
             name_matches_instance_arg: false,
-        }
+        })
     }
 
     pub fn finish_setup(&mut self, parent_fun: Option<&Fun>) {
@@ -167,8 +168,7 @@ impl FunCall {
                         let prefix_dots = Dots::new(prefix);
                         let prefix_lower = prefix.to_ascii_lowercase();
                         for prefix_dot in prefix_dots {
-                            let split = &prefix_lower[..prefix_dot];
-                            if arg.name.to_lower() == split {
+                            if prefix_lower.get(..prefix_dot) == Some(arg.name.to_lower()) {
                                 return true;
                             }
                         }

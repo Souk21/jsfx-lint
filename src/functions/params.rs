@@ -1,8 +1,8 @@
 use crate::ast::Ast;
-use crate::functions::{Fun, Param, ParamKind};
+use crate::functions::{Param, ParamKind};
 use crate::located_ast::LocatedAst;
 
-pub fn collect(params_opt: &Option<Vec<LocatedAst>>, fun: &Fun) -> Vec<Vec<Param>> {
+pub fn collect(params_opt: &Option<Vec<LocatedAst>>) -> Vec<Vec<Param>> {
     let mut params_vec = Vec::new();
     let Some(params) = params_opt else {
         return params_vec;
@@ -57,7 +57,7 @@ pub fn collect(params_opt: &Option<Vec<LocatedAst>>, fun: &Fun) -> Vec<Vec<Param
                 | Ast::Void
                 | Ast::Compound { .. }
                 | Ast::FunMod { .. } => {
-                    panic!("Unexpected AST in {}() returns {:#?}", fun.name, ret);
+                    unexpected!("{} can't be a return value", ret.ast);
                 }
             }
         }

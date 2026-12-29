@@ -15,9 +15,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 {
                     issues.add(
                         IssueKind::FullyShadowedArgument,
-                        arg.location
-                            .as_ref()
-                            .expect("All non-builtin function's arg should have a location."),
+                        arg.location.as_ref(),
                         format!(
                             "`{}()` arg `{}` is fully shadowed by the `this` keyword",
                             fun_def.name, arg.name
@@ -78,10 +76,7 @@ fn warn_shadowed_global_args<'a, I>(
         warn_mod_arg_shadowed_by_this_keyword(
             global_arg.name.as_str(),
             issues,
-            global_arg
-                .location
-                .as_ref()
-                .expect("All non-builtin function's arg should have a location."),
+            global_arg.location.as_ref(),
             &ModifierKind::Global,
         );
         let found_fully = fun_args.iter().any(|fun_arg| {
@@ -94,10 +89,7 @@ fn warn_shadowed_global_args<'a, I>(
             } else {
                 global_arg.name.to_string()
             };
-            let location = global_arg
-                .location
-                .as_ref()
-                .expect("All non-builtin function's arg should have a location.");
+            let location = global_arg.location.as_ref();
             issues.add(
                 IssueKind::FullyShadowedArgument,
                 location,
@@ -110,10 +102,7 @@ fn warn_shadowed_global_args<'a, I>(
                     && fun_arg.name.to_lower() == global_arg.name.to_lower()
             });
             if found_partially {
-                let location = global_arg
-                    .location
-                    .as_ref()
-                    .expect("All non-builtin function's arg should have a location.");
+                let location = global_arg.location.as_ref();
                 issues.add(
                     IssueKind::PartiallyShadowedArgument,
                     location,
@@ -130,10 +119,7 @@ fn warn_shadowed_global_args<'a, I>(
                 .flat_map(|m| &m.args)
                 .any(|instance_arg| instance_arg.name.to_lower() == global_arg.name.to_lower());
             if found {
-                let location = global_arg
-                    .location
-                    .as_ref()
-                    .expect("All non-builtin function's arg should have a location.");
+                let location = global_arg.location.as_ref();
                 issues.add(
                     IssueKind::FullyShadowedArgument,
                     location,
@@ -144,25 +130,24 @@ fn warn_shadowed_global_args<'a, I>(
                 );
             }
         }
-        if !global_arg.is_ref
-            && let Some(local_mods) = local_mod
-            && local_mods
-                .iter()
-                .flat_map(|m| &m.args)
-                .any(|a| a.name.to_lower() == global_arg.name.to_lower())
-        {
-            let location = global_arg
-                .location
-                .as_ref()
-                .expect("All non-builtin function's arg should have a location.");
-            issues.add(
-                IssueKind::FullyShadowedArgument,
-                location,
-                format!(
-                    "global arg `{}` is fully shadowed by local arg `{}`",
-                    global_arg.name, global_arg.name
-                ),
-            );
+        if !global_arg.is_ref {
+            if let Some(local_mods) = local_mod {
+                let found = local_mods
+                    .iter()
+                    .flat_map(|m| &m.args)
+                    .any(|a| a.name.to_lower() == global_arg.name.to_lower());
+                if found {
+                    let location = global_arg.location.as_ref();
+                    issues.add(
+                        IssueKind::FullyShadowedArgument,
+                        location,
+                        format!(
+                            "global arg `{}` is fully shadowed by local arg `{}`",
+                            global_arg.name, global_arg.name
+                        ),
+                    );
+                }
+            }
         }
     }
 }
@@ -178,19 +163,14 @@ fn warn_shadowed_local_args<'a, I>(
         warn_mod_arg_shadowed_by_this_keyword(
             arg.name.as_str(),
             issues,
-            arg.location
-                .as_ref()
-                .expect("All non-builtin function's arg should have a location."),
+            arg.location.as_ref(),
             &ModifierKind::Local,
         );
         let found = fun_args.iter().any(|a| a.name == arg.name);
         if !found {
             continue;
         }
-        let location = arg
-            .location
-            .as_ref()
-            .expect("All non-builtin function's arg should have a location.");
+        let location = arg.location.as_ref();
         issues.add(
             IssueKind::FullyShadowedArgument,
             location,
@@ -217,19 +197,14 @@ fn warn_shadowed_instance_args<'a, I>(
         warn_mod_arg_shadowed_by_this_keyword(
             arg.name.as_str(),
             issues,
-            arg.location
-                .as_ref()
-                .expect("All non-builtin function's arg should have a location."),
+            arg.location.as_ref(),
             &ModifierKind::Instance,
         );
         let found_fully = fun_args
             .iter()
             .any(|fun_arg| fun_arg.name == arg.name && fun_arg.is_ref);
         if found_fully {
-            let location = arg
-                .location
-                .as_ref()
-                .expect("All non-builtin function's arg should have a location.");
+            let location = arg.location.as_ref();
             issues.add(
                 IssueKind::FullyShadowedArgument,
                 location,
@@ -244,10 +219,7 @@ fn warn_shadowed_instance_args<'a, I>(
                 .iter()
                 .any(|fun_arg| fun_arg.name == arg.name && !fun_arg.is_ref);
             if found_partially {
-                let location = arg
-                    .location
-                    .as_ref()
-                    .expect("All non-builtin function's arg should have a location.");
+                let location = arg.location.as_ref();
                 issues.add(
                     IssueKind::PartiallyShadowedArgument,
                     location,
@@ -264,10 +236,7 @@ fn warn_shadowed_instance_args<'a, I>(
                 .flat_map(|m| &m.args)
                 .any(|a| a.name.to_lower() == arg.name.to_lower());
             if found {
-                let location = arg
-                    .location
-                    .as_ref()
-                    .expect("All non-builtin function's arg should have a location.");
+                let location = arg.location.as_ref();
                 issues.add(
                     IssueKind::PartiallyShadowedArgument,
                     location,
@@ -284,7 +253,7 @@ fn warn_shadowed_instance_args<'a, I>(
 pub fn warn_mod_arg_shadowed_by_this_keyword(
     name: &str,
     issues: &mut IssueTracker,
-    location: &Location,
+    location: Option<&Location>,
     mod_kind: &ModifierKind,
 ) {
     if name.eq_ignore_ascii_case("this") || name.to_ascii_lowercase().starts_with("this.") {

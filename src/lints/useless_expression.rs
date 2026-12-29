@@ -18,7 +18,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                     continue;
                 };
                 let skip_last = expressions.len().saturating_sub(1);
-                for expression in &expressions[0..skip_last] {
+                for expression in expressions.iter().take(skip_last) {
                     match &expression.ast {
                         Ast::Identifier { .. }
                         | Ast::StringIdentifier { .. }
@@ -33,11 +33,10 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                         }
 
                         Ast::FunCall { uuid, .. } => {
-                            let fun_call = section
-                                .uuid_to_fun_calls
-                                .get(uuid)
-                                .expect("FnCall should exist");
-                            let Some(fun) = fun_call.fun.as_ref() else {
+                            let fun_call = section.uuid_to_fun_calls.get(uuid);
+                            debug_assert!(fun_call.is_some(), "Function call was not collected");
+                            let Some(fun) = fun_call.and_then(|fun_call| fun_call.fun.as_ref())
+                            else {
                                 // Unknown function
                                 continue;
                             };
@@ -78,13 +77,13 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                                 let Ast::FunCall { uuid, .. } = &child.ast else {
                                     return false;
                                 };
-                                let fun_call = section
-                                    .uuid_to_fun_calls
-                                    .get(uuid)
-                                    .expect("FnCall should exist");
+                                let fun_call = section.uuid_to_fun_calls.get(uuid);
+                                debug_assert!(
+                                    fun_call.is_some(),
+                                    "Function call was not collected"
+                                );
                                 fun_call
-                                    .fun
-                                    .as_ref()
+                                    .and_then(|fun_call| fun_call.fun.as_ref())
                                     .is_some_and(|fun| fun.has_side_effects)
                             });
                             if calls_with_side_effects {

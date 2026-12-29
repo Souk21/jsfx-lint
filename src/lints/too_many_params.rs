@@ -7,10 +7,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             if fun_def.args.len() > maximum {
                 issues.add(
                     IssueKind::TooManyParams,
-                    fun_def
-                        .location
-                        .as_ref()
-                        .expect("All non-builtin function's arg should have a location."),
+                    fun_def.location.as_ref(),
                     format!(
                         "Function '{}' has too many parameters ({}), the maximum is {maximum}.",
                         fun_def.name,

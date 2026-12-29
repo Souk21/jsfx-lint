@@ -24,7 +24,8 @@ pub(super) fn collect_fn_mods(
     };
     for modifier in modifiers {
         let Ast::FunMod { kind, args, .. } = &modifier.ast else {
-            panic!("Expected FnMod");
+            unexpected!("Expected Ast::FunMod, got {}", modifier.ast);
+            continue;
         };
 
         let mut modifier = Modifier {
@@ -35,7 +36,8 @@ pub(super) fn collect_fn_mods(
         if let Some(args) = args {
             for arg in args {
                 let Ast::Arg { identifier, .. } = &arg.ast else {
-                    panic!("Unexpected modifier argument");
+                    unexpected!("Expected Ast::Arg, got {}", arg.ast);
+                    continue;
                 };
                 let (Ast::Identifier {
                     value: arg_name,
@@ -46,7 +48,8 @@ pub(super) fn collect_fn_mods(
                     is_ref,
                 }) = &identifier.ast
                 else {
-                    panic!("Unexpected identifier");
+                    unexpected!("Expected an identifier, got {}", identifier.ast);
+                    continue;
                 };
 
                 let is_str = matches!(identifier.ast, Ast::StringIdentifier { .. });

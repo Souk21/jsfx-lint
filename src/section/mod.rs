@@ -2,17 +2,15 @@ use std::{collections::HashMap, rc::Rc};
 
 use cfgrammar::TIdx;
 use lrpar::Lexeme;
-use lrpar::lrpar_mod;
 use uuid::Uuid;
 
 use crate::{
     File,
     functions::{self, Fun, FunCall},
+    grammar,
     located_ast::LocatedAst,
     rcsubstring::RcSubString,
 };
-// Brings the parser for `eel2.y` into scope.
-lrpar_mod!("../grammar/eel2.y");
 mod chunk;
 
 #[derive(Debug)]
@@ -143,21 +141,21 @@ fn get_repair_str(er: &lrpar::ParseError<lrlex::DefaultLexeme, u32>) -> String {
                     repair_str = format!(
                         "{} insert {:?}{comma}",
                         repair_str,
-                        eel2_y::token_epp(*token).unwrap_or("")
+                        grammar::token_epp(*token).unwrap_or("")
                     );
                 }
                 lrpar::ParseRepair::Delete(lexeme) => {
                     repair_str = format!(
                         "{} delete {:?}{comma}",
                         repair_str,
-                        eel2_y::token_epp(TIdx(lexeme.tok_id())).unwrap_or("")
+                        grammar::token_epp(TIdx(lexeme.tok_id())).unwrap_or("")
                     );
                 }
                 lrpar::ParseRepair::Shift(lexeme) => {
                     repair_str = format!(
                         "{} shift {:?}{comma}",
                         repair_str,
-                        eel2_y::token_epp(TIdx(lexeme.tok_id())).unwrap_or("")
+                        grammar::token_epp(TIdx(lexeme.tok_id())).unwrap_or("")
                     );
                 }
             }

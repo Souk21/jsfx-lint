@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use regex::{Captures, Regex};
+use regex::Captures;
 
 use crate::iterators::lines_rc::LinesRc;
 use crate::{
@@ -9,6 +9,7 @@ use crate::{
     issue::IssueTracker,
     location::{LineCol, Location},
     rcsubstring::RcSubString,
+    static_regex::static_regex,
 };
 
 #[derive(Debug)]
@@ -57,7 +58,7 @@ pub fn parse_metas(
     // If no sections were found, the entire source is metas
     let first_section = first_section_pos.unwrap_or_else(|| source.len());
     let meta_source = source.substr(0..first_section);
-    let metas_regex = Regex::new(r"^(\w+):(.+)$").unwrap();
+    let metas_regex = static_regex(r"^(\w+):(.+)$");
 
     for (line_idx, (line, _)) in LinesRc::new(&meta_source).enumerate() {
         if line.is_empty() {
@@ -106,8 +107,7 @@ fn parse_other(
         return;
     }
     match meta_type.as_str() {
-        "options" => Regex::new(r"\S+\s*=\s*\S+|\S+")
-            .unwrap()
+        "options" => static_regex(r"\S+\s*=\s*\S+|\S+")
             .find_iter(meta_value.as_str())
             .for_each(|m| {
                 metas.push(Meta::Option(meta_value.substr(m.start()..m.end())));
@@ -181,7 +181,8 @@ fn parse_slider_path(
 ) {
     let first_colon = meta_value.find(':');
     let second_colon = first_colon.and_then(|comma| {
-        meta_value[comma + ":".len()..]
+        meta_value
+            .substr(comma + ":".len()..)
             .find(':')
             .map(|second| comma + ":".len() + second)
     });
@@ -215,7 +216,8 @@ fn parse_slider(
 ) {
     let opening_bracket_pos = meta_value.find('<');
     let closing_bracket_pos = opening_bracket_pos.and_then(|open| {
-        meta_value[open + "<".len()..]
+        meta_value
+            .substr(open + "<".len()..)
             .find('>')
             .map(|close| open + "<".len() + close)
     });
@@ -251,7 +253,8 @@ fn parse_slider(
     let params = meta_value.substr(opening_bracket_pos + "<".len()..closing_bracket_pos);
     let first_comma = params.find(',');
     let second_comma = first_comma.and_then(|comma| {
-        params[comma + ",".len()..]
+        params
+            .substr(comma + ",".len()..)
             .find(',')
             .map(|second| comma + ",".len() + second)
     });
@@ -368,12 +371,7 @@ fn get_identifier_and_default_str(
             "Empty identifier".into(),
         );
     } else {
-        // before_equal is not empty, so it's safe to unwrap
-        let first_char = before_equal
-            .chars()
-            .next()
-            .expect("before_equal shouldn't be empty");
-        let first_char_ok = first_char.is_alphabetic() || first_char == '_';
+        let first_char_ok = before_equal.starts_with(|c: char| c.is_alphabetic() || c == '_');
         let valid = first_char_ok
             && before_equal
                 .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
@@ -419,7 +417,7 @@ fn consume_labels(param: &RcSubString) -> Vec<RcSubString> {
 fn split_labels(labels: &RcSubString) -> Vec<RcSubString> {
     let mut labels_vec = Vec::new();
     let mut prev_comma_end = 0;
-    while let Some(comma) = labels.as_str()[prev_comma_end..].find(',') {
+    while let Some(comma) = labels.substr(prev_comma_end..).find(',') {
         labels_vec.push(labels.substr(prev_comma_end..prev_comma_end + comma));
         prev_comma_end += comma + ",".len();
     }
@@ -435,7 +433,7 @@ fn find_number(text: &str) -> Option<f64> {
         return Some(text_f64);
     }
     for (idx, _) in text.char_indices().rev() {
-        if let Ok(text_f64) = text[..idx].parse::<f64>() {
+        if let Ok(text_f64) = text.get(..idx).unwrap_or_default().parse::<f64>() {
             return Some(text_f64);
         }
     }

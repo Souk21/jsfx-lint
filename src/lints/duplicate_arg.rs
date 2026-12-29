@@ -14,10 +14,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                     {
                         issues.add(
                             IssueKind::DuplicateArgument,
-                            other_arg
-                                .location
-                                .as_ref()
-                                .expect("All non-builtin function's arg should have a location."),
+                            other_arg.location.as_ref(),
                             format!("duplicate argument `{}`", arg.name),
                         );
                     }
@@ -49,10 +46,7 @@ pub fn warn_duplicate_arg_in_modifier(
             if arg.name.to_lower() == other_arg.name.to_lower() && arg.is_ref == other_arg.is_ref {
                 issues.add(
                     IssueKind::DuplicateArgument,
-                    other_arg
-                        .location
-                        .as_ref()
-                        .expect("All non-builtin function's arg should have a location."),
+                    other_arg.location.as_ref(),
                     format!("duplicate {kind} argument: `{}`", arg.name),
                 );
             }

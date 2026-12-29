@@ -5,6 +5,15 @@ use crate::rcsubstring::RcSubString;
 
 use crate::variables::BuiltinVar;
 
+const CONTEXTS: [(&str, u8); 6] = [
+    ("init", 1),
+    ("serialize", 2),
+    ("block", 4),
+    ("sample", 8),
+    ("gfx", 16),
+    ("slider", 32),
+];
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub enum MaybeContext {
     Some(Context),
@@ -61,40 +70,30 @@ impl Context {
         self.bit_field & bit != 0
     }
 
+    /// Names only come from `SECTION_KINDS` and `data/` (validated by `build.rs`), never from user code
     fn string_to_bit(context_name: &str) -> u8 {
-        match context_name {
-            "init" => 1,
-            "serialize" => 2,
-            "block" => 4,
-            "sample" => 8,
-            "gfx" => 16,
-            "slider" => 32,
-            _ => panic!("Unknown context"),
-        }
-    }
-
-    fn bit_to_string(bit: u8) -> &'static str {
-        match bit {
-            1 => "init",
-            2 => "serialize",
-            4 => "block",
-            8 => "sample",
-            16 => "gfx",
-            32 => "slider",
-            _ => panic!("Unknown context"),
-        }
+        CONTEXTS
+            .iter()
+            .find(|(name, _)| *name == context_name)
+            .map_or_else(
+                || {
+                    unexpected!("Unknown context {context_name}");
+                    0
+                },
+                |(_, bit)| *bit,
+            )
     }
 }
 
 impl Display for Context {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let mut first = true;
-        for i in 0..6 {
-            if self.bit_field & (1 << i) != 0 {
+        for (name, bit) in CONTEXTS {
+            if self.bit_field & bit != 0 {
                 if !first {
                     write!(f, ", ")?;
                 }
-                write!(f, "@{}", Self::bit_to_string(1 << i))?;
+                write!(f, "@{name}")?;
                 first = false;
             }
         }
@@ -105,5 +104,17 @@ impl Display for Context {
 impl Default for Context {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Context;
+
+    #[test]
+    fn known_contexts() {
+        for section in crate::SECTION_KINDS {
+            assert_ne!(Context::string_to_bit(section), 0, "{section}");
+        }
     }
 }

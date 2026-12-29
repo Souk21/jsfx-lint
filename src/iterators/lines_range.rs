@@ -21,21 +21,17 @@ impl<'a> LineRanges<'a> {
 impl Iterator for LineRanges<'_> {
     type Item = (Range<usize>, usize);
     fn next(&mut self) -> Option<Self::Item> {
-        let mut added_to_terminator = 0;
         if self.byte_pos >= self.string.len() {
             return None;
         }
         for (idx, char) in self.char_indices.by_ref() {
             if char == '\n' {
-                let range = self.byte_pos..idx - added_to_terminator;
-                // +1 for the newline character
-                let len = range.len() + added_to_terminator + 1;
+                let start = self.byte_pos;
+                let line = self.string.get(start..idx).unwrap_or_default();
+                // Only a '\r' directly before the '\n' is part of the line ending
+                let range = start..start + line.trim_end_matches('\r').len();
                 self.byte_pos = idx + 1;
-                return Some((range, len));
-            }
-            if char == '\r' {
-                added_to_terminator += 1;
-                continue;
+                return Some((range, self.byte_pos - start));
             }
         }
         let range = self.byte_pos..self.string.len();

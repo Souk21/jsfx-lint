@@ -39,10 +39,10 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             }
         }
     }
-    let chunk = sample
-        .chunks
-        .first()
-        .expect("Sample section should have at least one chunk");
+    let Some(chunk) = sample.chunks.first() else {
+        unexpected!("Section should have at least one chunk");
+        return;
+    };
     let location = Location {
         file: chunk.file.clone(),
         section: Some(sample.kind),

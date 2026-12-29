@@ -13,9 +13,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                         if arg.is_str {
                             issues.add(
                                 IssueKind::StringArgInLocalMod,
-                                arg.location.as_ref().expect(
-                                    "All non-builtin function's arg should have a location.",
-                                ),
+                                arg.location.as_ref(),
                                 String::from("Strings are not allowed in local()"),
                             );
                         }

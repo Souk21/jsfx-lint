@@ -1,5 +1,20 @@
 //! Parser and linter for JSFX (EEL2) sources.
 
+// No source text should be able to make this library panic, see `no_panic_tests.rs`.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use location::Location;
@@ -16,18 +31,29 @@ include! {concat!(env!("OUT_DIR"), "/variables.rs")}
 include! {concat!(env!("OUT_DIR"), "/globals.rs")}
 include! {concat!(env!("OUT_DIR"), "/config.rs")}
 
+/// Marks a branch that can only be reached because of a bug in this library, never because of the linted code.
+/// Panics in debug builds and tests, so the bug is noticed. In release builds, the code after it is used as a fallback.
+macro_rules! unexpected {
+    ($($arg:tt)+) => {
+        debug_assert!(false, $($arg)+)
+    };
+}
+
 mod access;
 mod ast;
 mod context;
 pub mod file;
 mod first_pass;
 mod functions;
+mod grammar;
 pub mod issue;
 mod iterators;
 mod lints;
 mod located_ast;
 mod location;
 mod meta;
+#[cfg(test)]
+mod no_panic_tests;
 mod operators;
 mod parser;
 mod preprocessor;
@@ -35,6 +61,7 @@ pub mod program;
 mod rcsubstring;
 mod scopes;
 mod section;
+mod static_regex;
 mod symbols;
 mod value;
 mod variables;

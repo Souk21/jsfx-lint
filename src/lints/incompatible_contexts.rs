@@ -23,18 +23,16 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                                 );
                             }
                             ContextDemander::Variable(builtin_var) => {
+                                debug_assert!(builtin_var.context.is_some());
                                 string = format!(
                                     "{string}{comma}{} only compatible in {}",
                                     builtin_var.name,
-                                    builtin_var.context.as_ref().expect("Builtin variable that is a ContextDemander should have a context")
+                                    builtin_var.context.clone().unwrap_or_default()
                                 );
                             }
                         }
                     }
-                    let location = fun_def
-                        .location
-                        .as_ref()
-                        .expect("Function definition has no location");
+                    let location = fun_def.location.as_ref();
                     issues.add(
                         IssueKind::IncompatibleContexts,
                         location,

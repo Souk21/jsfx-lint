@@ -62,11 +62,8 @@ impl Variable {
             uuid: Uuid::new_v4(),
         }
     }
-    pub fn first_location(&self) -> &Location {
-        self.accesses
-            .first()
-            .map(|access| &access.info.location)
-            .expect("Variable should only exist if accessed at least once")
+    pub fn first_location(&self) -> Option<&Location> {
+        self.accesses.first().map(|access| &access.info.location)
     }
     pub fn first_read(&self) -> Option<&access::TopLevel> {
         self.accesses.iter().find(|access| access.info.is_read())
@@ -88,7 +85,7 @@ pub fn looks_like_slider_n_var<'a>(metas: &'a [Meta], variable_name: &str) -> Ma
     {
         return MaybeSliderNVar::None;
     }
-    let slider_id = &variable_name[6..];
+    let slider_id = variable_name.get("slider".len()..).unwrap_or_default();
     if slider_id.find(|c: char| !c.is_ascii_digit()).is_some() {
         return MaybeSliderNVar::None;
     }

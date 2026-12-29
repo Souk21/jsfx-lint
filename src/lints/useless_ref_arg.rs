@@ -39,7 +39,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                     // Or it's only used as a namespace (`PassedByRef`), so it is not a useless ref
                     continue;
                 }
-                let location = arg.location.as_ref().expect("Arg should have a Location");
+                let location = arg.location.as_ref();
                 issues.add(
                     IssueKind::UselessRefArg,
                     location,

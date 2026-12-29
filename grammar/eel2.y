@@ -13,7 +13,7 @@ unmatched -> ():
 string_id -> Result<LocatedAst, ParseError>:
     STRING_IDENTIFIER {
         Ok(LocatedAst{
-            location: line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            location: span_to_location($1?.span(), parser_param),
             ast: Ast::StringIdentifier{
                 value:span(&$1?.span(), parser_param),
                 is_ref: false
@@ -27,17 +27,17 @@ char_literal -> Result<LocatedAst, ParseError>:
         let str = span(&$1?.span(), parser_param);
         let str = str.substr(1 .. str.len() - 1);
         Ok(LocatedAst{
-            location: line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            location: span_to_location($1?.span(), parser_param),
             ast: Ast::CharLit(str),
         })
     }
     ;
 
 VALUE -> Result<LocatedAst, ParseError>:
-    "NUMBER" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: line_col_to_location($lexer.line_col($1?.span()), parser_param)}) }
-    | "HEX" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: line_col_to_location($lexer.line_col($1?.span()), parser_param)}) }
-    | "MASK" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: line_col_to_location($lexer.line_col($1?.span()), parser_param)}) }
-    | "CHAR" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: line_col_to_location($lexer.line_col($1?.span()), parser_param)}) }
+    "NUMBER" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: span_to_location($1?.span(), parser_param)}) }
+    | "HEX" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: span_to_location($1?.span(), parser_param)}) }
+    | "MASK" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: span_to_location($1?.span(), parser_param)}) }
+    | "CHAR" { Ok(LocatedAst{ast: Ast::Number(span(&$1?.span(), parser_param)), location: span_to_location($1?.span(), parser_param)}) }
     ;
 More_params -> Result<Vec<LocatedAst>, ParseError>:
 	expression { Ok(vec![$1?]) }
@@ -57,7 +57,7 @@ string -> Result<LocatedAst, ParseError>:
                 value: str,
                 next: None,
             },
-            location: line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            location: span_to_location($1?.span(), parser_param),
         })
     }
     | STRING_LITERAL string {
@@ -68,7 +68,7 @@ string -> Result<LocatedAst, ParseError>:
                 value: str,
                 next: Some(Box::new($2?)),
             },
-            location: line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            location: span_to_location($1?.span(), parser_param),
         })
     }
     ;
@@ -85,7 +85,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($7?.span()), parser_param),
+                    &span_to_location($7?.span(), parser_param),
                     parser_param,
                 ),
             })
@@ -102,7 +102,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($3?.span()), parser_param),
+                    &span_to_location($3?.span(), parser_param),
                     parser_param,
                 ),
             })
@@ -111,7 +111,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
             return Ok(LocatedAst {
                 location: from_to(
                     &one.location,
-                    &line_col_to_location($lexer.line_col($3?.span()), parser_param),
+                    &span_to_location($3?.span(), parser_param),
                     parser_param,
                 ),
                 ast: Ast::FunCall {
@@ -131,7 +131,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                    &span_to_location($4?.span(), parser_param),
                     parser_param,
                 ),
             })
@@ -140,7 +140,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
             Ok(LocatedAst {
                 location: from_to(
                     &one.location,
-                    &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                    &span_to_location($4?.span(), parser_param),
                     parser_param
                 ),
                 ast: Ast::FunCall {
@@ -161,7 +161,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($6?.span()), parser_param),
+                    &span_to_location($6?.span(), parser_param),
                     parser_param,
                 ),
             })
@@ -170,7 +170,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
             return Ok(LocatedAst {
                 location: from_to(
                     &one.location,
-                    &line_col_to_location($lexer.line_col($6?.span()), parser_param),
+                    &span_to_location($6?.span(), parser_param),
                     parser_param,
                 ),
                 ast: Ast::FunCall {
@@ -189,7 +189,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
         return Ok(LocatedAst {
             location: from_to(
                 &one.location,
-                &line_col_to_location($lexer.line_col($8?.span()), parser_param),
+                &span_to_location($8?.span(), parser_param),
                 parser_param,
             ),
             ast: Ast::FunCall {
@@ -204,7 +204,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
         return Ok(LocatedAst {
             location: from_to(
                 &one.location,
-                &line_col_to_location($lexer.line_col($3?.span()), parser_param),
+                &span_to_location($3?.span(), parser_param),
                 parser_param,
             ),
             ast: Ast::MemoryAccess {
@@ -218,7 +218,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
         return Ok(LocatedAst {
             location: from_to(
                 &one.location,
-                &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                &span_to_location($4?.span(), parser_param),
                 parser_param,
             ),
             ast: Ast::MemoryAccess {
@@ -392,7 +392,7 @@ unary_expr -> Result<LocatedAst, ParseError>:
         let two = $2?;
         return Ok(LocatedAst {
             location: from_to(
-                &line_col_to_location($lexer.line_col($1?.span()), &parser_param),
+                &span_to_location($1?.span(), &parser_param),
                 &two.location,
                 parser_param,
             ),
@@ -406,7 +406,7 @@ unary_expr -> Result<LocatedAst, ParseError>:
         let two = $2?;
         return Ok(LocatedAst {
             location: from_to(
-                &line_col_to_location($lexer.line_col($1?.span()), &parser_param),
+                &span_to_location($1?.span(), &parser_param),
                 &two.location,
                 parser_param,
             ),
@@ -420,7 +420,7 @@ unary_expr -> Result<LocatedAst, ParseError>:
         let two = $2?;
         return Ok(LocatedAst {
             location: from_to(
-                &line_col_to_location($lexer.line_col($1?.span()), &parser_param),
+                &span_to_location($1?.span(), &parser_param),
                 &two.location,
                 parser_param,
             ),
@@ -779,7 +779,7 @@ expression -> Result<LocatedAst, ParseError>:
         return Ok(LocatedAst {
             location: from_to(
                 &inner.location.clone(),
-                &line_col_to_location($lexer.line_col($2?.span()), parser_param),
+                &span_to_location($2?.span(), parser_param),
                 parser_param,
             ),
             ast: Ast::Compound{expressions:vec![inner], extra_semicolon: None},
@@ -800,7 +800,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                         },
                         location: from_to(
                             &$1?.location,
-                            &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                            &span_to_location($4?.span(), parser_param),
                             parser_param,
                         ),
                     });
@@ -814,7 +814,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                         },
                         location: from_to(
                             &$1?.location,
-                            &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                            &span_to_location($4?.span(), parser_param),
                             parser_param,
                         ),
                     });
@@ -831,7 +831,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                         },
                         location: from_to(
                             &$1?.location,
-                            &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                            &span_to_location($4?.span(), parser_param),
                             parser_param,
                         ),
                     });
@@ -845,7 +845,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                         },
                         location: from_to(
                             &$1?.location,
-                            &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                            &span_to_location($4?.span(), parser_param),
                             parser_param,
                         ),
                     });
@@ -862,7 +862,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                         },
                         location: from_to(
                             &$1?.location,
-                            &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                            &span_to_location($4?.span(), parser_param),
                             parser_param,
                         ),
                     });
@@ -876,7 +876,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                         },
                         location: from_to(
                             &$1?.location,
-                            &line_col_to_location($lexer.line_col($4?.span()), parser_param),
+                            &span_to_location($4?.span(), parser_param),
                             parser_param,
                         ),
                     });
@@ -895,7 +895,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($3?.span()), parser_param),
+                    &span_to_location($3?.span(), parser_param),
                     parser_param,
                 ),
             });
@@ -908,7 +908,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($3?.span()), parser_param),
+                    &span_to_location($3?.span(), parser_param),
                     parser_param,
                 ),
             });
@@ -921,7 +921,7 @@ function_mod -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($3?.span()), parser_param),
+                    &span_to_location($3?.span(), parser_param),
                     parser_param,
                 ),
             });
@@ -945,7 +945,7 @@ id -> Result<LocatedAst, ParseError>:
                 value: span(&$1?.span(), parser_param),
                 is_ref: false,
             },
-            location: line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            location: span_to_location($1?.span(), parser_param),
         })
     }
     ;
@@ -957,7 +957,7 @@ id_ref -> Result<LocatedAst, ParseError>:
                 value: span(&$1?.span(), parser_param),
                 is_ref: false,
             },
-            location: line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            location: span_to_location($1?.span(), parser_param),
         })
     }
     | IDENTIFIER "*" {
@@ -967,8 +967,8 @@ id_ref -> Result<LocatedAst, ParseError>:
                 is_ref: true,
             },
             location: from_to(
-                &line_col_to_location($lexer.line_col($1?.span()), &parser_param),
-                &line_col_to_location($lexer.line_col($2?.span()), parser_param),
+                &span_to_location($1?.span(), &parser_param),
+                &span_to_location($2?.span(), parser_param),
                 parser_param,
             ),
         })
@@ -982,7 +982,7 @@ string_id_ref -> Result<LocatedAst, ParseError>:
                 value: span(&$1?.span(), parser_param),
                 is_ref: false,
             },
-            location: line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            location: span_to_location($1?.span(), parser_param),
         })
     }
     | STRING_IDENTIFIER "*" {
@@ -992,8 +992,8 @@ string_id_ref -> Result<LocatedAst, ParseError>:
                 is_ref: true,
             },
             location: from_to(
-                &line_col_to_location($lexer.line_col($1?.span()), &parser_param),
-                &line_col_to_location($lexer.line_col($2?.span()), parser_param),
+                &span_to_location($1?.span(), &parser_param),
+                &span_to_location($2?.span(), parser_param),
                 parser_param,
             ),
         })
@@ -1092,7 +1092,7 @@ MANY_COMMA -> Result<(usize, Location), ParseError>:
     "," {
         Ok((
             1,
-            line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            span_to_location($1?.span(), parser_param),
         ))
     }
     | MANY_COMMA "," {
@@ -1101,7 +1101,7 @@ MANY_COMMA -> Result<(usize, Location), ParseError>:
             commas.0 + 1,
             from_to(
                 &commas.1,
-                &line_col_to_location($lexer.line_col($2?.span()), parser_param),
+                &span_to_location($2?.span(), parser_param),
                 parser_param,
             ),
         ));
@@ -1209,7 +1209,7 @@ function -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($9?.span()), parser_param),
+                    &span_to_location($9?.span(), parser_param),
                     parser_param,
                 ),
             }),
@@ -1225,7 +1225,7 @@ function -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($9?.span()), parser_param),
+                    &span_to_location($9?.span(), parser_param),
                     parser_param,
                 ),
             }),
@@ -1247,7 +1247,7 @@ function -> Result<LocatedAst, ParseError>:
             },
             location: from_to(
                 &$1?.location,
-                &line_col_to_location($lexer.line_col($8?.span()), parser_param),
+                &span_to_location($8?.span(), parser_param),
                 parser_param,
             ),
         })
@@ -1269,7 +1269,7 @@ function -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($8?.span()), parser_param),
+                    &span_to_location($8?.span(), parser_param),
                     parser_param,
                 ),
             }),
@@ -1285,7 +1285,7 @@ function -> Result<LocatedAst, ParseError>:
                 },
                 location: from_to(
                     &$1?.location,
-                    &line_col_to_location($lexer.line_col($8?.span()), parser_param),
+                    &span_to_location($8?.span(), parser_param),
                     parser_param,
                 ),
             }),
@@ -1307,7 +1307,7 @@ function -> Result<LocatedAst, ParseError>:
             },
             location: from_to(
                 &$1?.location,
-                &line_col_to_location($lexer.line_col($7?.span()), parser_param),
+                &span_to_location($7?.span(), parser_param),
                 parser_param,
             ),
         })
@@ -1328,7 +1328,7 @@ function -> Result<LocatedAst, ParseError>:
             },
             location: from_to(
                 &$1?.location,
-                &line_col_to_location($lexer.line_col($6?.span()), parser_param),
+                &span_to_location($6?.span(), parser_param),
                 parser_param,
             ),
         })
@@ -1338,7 +1338,7 @@ function -> Result<LocatedAst, ParseError>:
 MANY_SEMICOLON -> Result<(usize, Location), ParseError>:
     ";" { Ok((
             1,
-            line_col_to_location($lexer.line_col($1?.span()), parser_param),
+            span_to_location($1?.span(), parser_param),
         ))
     }
     | MANY_SEMICOLON ";" { 
@@ -1347,7 +1347,7 @@ MANY_SEMICOLON -> Result<(usize, Location), ParseError>:
             commas.0 + 1,
             from_to(
                 &commas.1,
-                &line_col_to_location($lexer.line_col($2?.span()), parser_param),
+                &span_to_location($2?.span(), parser_param),
                 parser_param,
             ),
         ));
@@ -1474,17 +1474,19 @@ fn from_to(from: &Location, to: &Location, parser_param: &ParserParam) -> Locati
     }
 }
 
-fn line_col_to_location(
-    line_col: ((usize, usize), (usize, usize)),
+fn span_to_location(
+    span: Span,
     parser_param: &ParserParam,
 ) -> Location {
+    let (start_line, start_column) = parser_param.line_col(span.start());
+    let (end_line, end_column) = parser_param.line_col(span.end());
     Location {
         file: parser_param.file.clone(),
         line_col: LineCol {
-            start_line: parser_param.section_line_pos + line_col.0.0,
-            end_line: parser_param.section_line_pos + line_col.1.0,
-            start_column: line_col.0.1,
-            end_column: line_col.1.1,
+            start_line: parser_param.section_line_pos + start_line,
+            end_line: parser_param.section_line_pos + end_line,
+            start_column,
+            end_column,
         },
         section: Some(parser_param.section_kind),
     }

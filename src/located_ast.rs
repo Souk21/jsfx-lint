@@ -38,7 +38,10 @@ impl LocatedAst {
                 }
                 (Some(yes), None) => yes.get_return_values(),
                 (None, Some(no)) => no.get_return_values(),
-                (None, None) => panic!("Expected at least one branch"),
+                (None, None) => {
+                    unexpected!("Ast::If should have at least one branch");
+                    Vec::new()
+                }
             },
 
             Ast::While { .. }
@@ -65,7 +68,10 @@ impl LocatedAst {
             | Ast::Program(_)
             | Ast::FunMod { .. }
             | Ast::Arg { .. }
-            | Ast::Unnecessary { .. } => panic!("Unexpected {self:?}"),
+            | Ast::Unnecessary { .. } => {
+                unexpected!("{self} can't be in an expression");
+                Vec::new()
+            }
         }
     }
 }

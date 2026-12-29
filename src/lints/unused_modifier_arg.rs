@@ -36,7 +36,7 @@ fn unused_in_local_mods(modifiers: &Vec<Modifier>, fun: &Fun, issues: &mut Issue
                     && access.info.accessed_as.to_lower() == arg.name.to_lower()
             });
             if !is_written && !is_read {
-                let location = arg.location.as_ref().expect("Arg should have a Location");
+                let location = arg.location.as_ref();
                 issues.add(
                     IssueKind::UnusedModifierArg,
                     location,
@@ -46,14 +46,14 @@ fn unused_in_local_mods(modifiers: &Vec<Modifier>, fun: &Fun, issues: &mut Issue
                     ),
                 );
             } else if !is_written {
-                let location = arg.location.as_ref().expect("Arg should have a Location");
+                let location = arg.location.as_ref();
                 issues.add(
                     IssueKind::UnusedModifierArg,
                     location,
                     format!("local variable {} is always 0 in {}", arg.name, fun.name),
                 );
             } else if !is_read {
-                let location = arg.location.as_ref().expect("Arg should have a Location");
+                let location = arg.location.as_ref();
                 issues.add(
                     IssueKind::UnusedModifierArg,
                     location,
@@ -106,7 +106,7 @@ fn unused_in_global_mods(
                 continue;
             }
 
-            let location = arg.location.as_ref().expect("Arg should have a Location");
+            let location = arg.location.as_ref();
             issues.add(
                 IssueKind::UnusedModifierArg,
                 location,
@@ -154,7 +154,7 @@ fn unused_in_instance_mods(
                 continue;
             }
 
-            let location = arg.location.as_ref().expect("Arg should have a Location");
+            let location = arg.location.as_ref();
             issues.add(
                 IssueKind::UnusedModifierArg,
                 location,

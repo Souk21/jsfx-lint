@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use regex::Regex;
 use uuid::Uuid;
 
 use crate::functions::Depth;
@@ -17,6 +16,7 @@ use crate::{
     },
     rcsubstring::RcSubString,
     section::Section,
+    static_regex::static_regex,
 };
 use crate::{access::var_kind::VarKind, iterators::dots::Dots};
 
@@ -219,7 +219,8 @@ pub fn get_accesses(
         Ast::Program(p) => get_accesses(p, accesses, section),
         Ast::Void | Ast::String { .. } | Ast::Fun { .. } | Ast::CharLit(_) => None,
         Ast::Arg { .. } | Ast::Unnecessary { .. } | Ast::FunMod { .. } => {
-            unreachable!()
+            unexpected!("{root} can't be in an expression");
+            None
         }
     }
 }
@@ -299,10 +300,10 @@ fn get_accesses_from_fun_call(
     uuid: &Uuid,
     root: &LocatedAst,
 ) -> Option<Vec<Return>> {
-    let fun_call = section
-        .uuid_to_fun_calls
-        .get(uuid)
-        .expect("FunCall should exist");
+    let Some(fun_call) = section.uuid_to_fun_calls.get(uuid) else {
+        unexpected!("Function call was not collected");
+        return None;
+    };
     get_accesses_from_params(params, accesses, section, &fun_call.fun);
     let Some(called_fun) = &fun_call.fun else {
         // Function is unknown, nothing more to do here
@@ -883,6 +884,10 @@ fn get_accessed_as(
     access_suffix: &str,
     dot_count: usize,
 ) -> String {
+    debug_assert!(
+        dot_count > 0 && access_suffix.starts_with(&".".repeat(dot_count)),
+        "{access_suffix} should start with {dot_count} dots"
+    );
     let Some(fun_call_this_suffix) = fun_call_this_suffix else {
         // No `this_suffix`, just append the access suffix to the prefix
         return format!("{prefix}.{access_suffix}");
@@ -890,21 +895,33 @@ fn get_accessed_as(
     let dot_positions = Dots::new(fun_call_this_suffix).collect::<Vec<_>>();
     if dot_positions.is_empty() {
         // No dots in the `fun_call_this_suffix`, so we can only navigate one level up
-        let new_access_suffix = &access_suffix[1..];
+        let new_access_suffix = access_suffix.get(1..).unwrap_or_default();
         format!("{this_prefix}{new_access_suffix}")
-    } else if dot_count <= dot_positions.len() {
-        // We know dot_count can't be 0 here because the suffix is a navigation
-        let new_this_suffix_end = dot_positions[dot_positions.len() - dot_count];
-        let new_this_suffix = &fun_call_this_suffix[..new_this_suffix_end];
-        let new_access_suffix = &access_suffix[dot_count..];
+    } else if let Some(new_this_suffix) =
+        remove_last_components(fun_call_this_suffix, &dot_positions, dot_count)
+    {
+        let new_access_suffix = access_suffix.get(dot_count..).unwrap_or_default();
         format!("{this_prefix}{new_this_suffix}.{new_access_suffix}")
     } else {
         // Not enough splits in `this_suffix` to navigate that many levels up.
         // Note: `+ 1` here because there's one more split than dot (e.g. `foo.bar` has 2 splits but 1 dot)
         let new_access_suffix_start = dot_positions.len() + 1;
-        let new_access_suffix = &access_suffix[new_access_suffix_start..];
+        let new_access_suffix = access_suffix
+            .get(new_access_suffix_start..)
+            .unwrap_or_default();
         format!("{this_prefix}{new_access_suffix}")
     }
+}
+
+/// Removes the last `count` components of `name`, given the positions of its dots.
+/// Returns `None` if there are not enough components (or if `count` is 0).
+fn remove_last_components<'a>(
+    name: &'a str,
+    dot_positions: &[usize],
+    count: usize,
+) -> Option<&'a str> {
+    let dot_idx = dot_positions.len().checked_sub(count)?;
+    name.get(..*dot_positions.get(dot_idx)?)
 }
 
 /// See `FunCall::name_matches_instance_arg`
@@ -943,13 +960,8 @@ fn resolve_navigation(
     let prefix_dots = Dots::new(fun_call_prefix).collect::<Vec<_>>();
     // 0 `dot_count` i.e. `this.foo` in `object.inner.fun()` resolves to `object.inner.foo`
     // 1 `dot_count` i.e. `this..foo` in `object.inner.fun()` resolves to `object.foo`
-    assert_ne!(
-        dot_count, 0,
-        "suffix.starts_with('.') so dot_count should be at least 1"
-    );
-    if dot_count <= prefix_dots.len() {
-        let new_prefix_end = prefix_dots[prefix_dots.len() - dot_count];
-        let new_prefix = &fun_call_prefix[..new_prefix_end];
+    debug_assert_ne!(dot_count, 0, "A navigation has at least 1 dot");
+    if let Some(new_prefix) = remove_last_components(fun_call_prefix, &prefix_dots, dot_count) {
         ResolvedNavigation {
             reached_global: false,
             name: format!("{new_prefix}.{suffix}"),
@@ -968,19 +980,21 @@ fn get_accesses_from_sprintf(
     accesses: &mut Vec<Undetermined>,
     root: &LocatedAst,
 ) {
-    if called_fun.name.as_str() != "sprintf" || fun_call.params.get(1).is_none() {
+    if called_fun.name.as_str() != "sprintf" {
         return;
     }
-    let formats = &fun_call.params[1];
+    let Some(formats) = fun_call.params.get(1) else {
+        return;
+    };
     // Take care of "%{var}" in sprintf format string
     // This matches any non-empty "%{}" so there could be false positives
     // But for now it's outside the scope of this project to create a precise parser for C style format strings
     // i.e. "%{hello}d" will read hello
     // but "%{hello}" will read hello when it shouldn't
-    let reg = Regex::new(r"%\{([^}]+?)}").unwrap();
+    let reg = static_regex(r"%\{([^}]+?)}");
     for format in formats {
         if let ParamKind::StringValue { value } = &format.kind {
-            for cap in reg.captures_iter(value) {
+            for name in reg.captures_iter(value).filter_map(|cap| cap.get(1)) {
                 // Note: variables read in sprintf format string are always global (and bypass global() modifiers)
                 // Note: `this` won't resolve, but we can still access "instance" variables by calling them by their global name,
                 //        but there's no need to mark them as instance/ref because they will always point to the same "object",
@@ -988,7 +1002,7 @@ fn get_accesses_from_sprintf(
                 accesses.push(Undetermined {
                     origin: Origin::Global,
                     info: Info {
-                        accessed_as: RcSubString::from_str(&cap[1]),
+                        accessed_as: RcSubString::from_str(name.as_str()),
                         location: root.location.clone(),
                         kind: access::Kind::Read,
                     },
@@ -1239,15 +1253,15 @@ fn get_accesses_from_if(
         (Some(mut yes), Some(no)) => {
             // yes and no returns are identical only if all are the same
             let mut same = true;
-            let first = &yes[0];
+            let first = yes.first();
             for ret in &yes {
-                if ret.is_equivalent(first) {
+                if first.is_some_and(|first| ret.is_equivalent(first)) {
                     same = false;
                     break;
                 }
             }
             for ret in &no {
-                if ret.is_equivalent(first) {
+                if first.is_some_and(|first| ret.is_equivalent(first)) {
                     same = false;
                     break;
                 }
@@ -1294,7 +1308,7 @@ fn get_assignment_value(operator: &AssignmentOperator, val_lhs: &Value, val_rhs:
     let Value::Number(val_rhs) = val_rhs else {
         return Value::Unknown;
     };
-    // `=` only need to know `rhs`
+    // `=` only needs to know `rhs`
     if matches!(operator, AssignmentOperator::Assign) {
         return Value::Number(*val_rhs);
     }
@@ -1306,18 +1320,24 @@ fn get_assignment_value(operator: &AssignmentOperator, val_lhs: &Value, val_rhs:
     let right_int = val_rhs.round() as i32;
 
     match operator {
-        // Already done above
-        AssignmentOperator::Assign => unreachable!(),
+        AssignmentOperator::Assign => Value::Number(*val_rhs),
         AssignmentOperator::Add => Value::Number(val_lhs + val_rhs),
         AssignmentOperator::Sub => Value::Number(val_lhs - val_rhs),
         AssignmentOperator::Mul => Value::Number(val_lhs * val_rhs),
         AssignmentOperator::Div => Value::Number(val_lhs / val_rhs),
-        AssignmentOperator::Mod => Value::Number(f64::from(left_int.abs() % right_int.abs())),
+        AssignmentOperator::Mod => get_modulo(left_int, right_int),
         AssignmentOperator::Or => Value::Number(f64::from(left_int | right_int)),
         AssignmentOperator::And => Value::Number(f64::from(left_int & right_int)),
         AssignmentOperator::Xor => Value::Number(f64::from(left_int ^ right_int)),
         AssignmentOperator::Pow => Value::Number(val_lhs.powf(*val_rhs)),
     }
+}
+
+/// Unknown when dividing by zero
+fn get_modulo(lhs: i32, rhs: i32) -> Value {
+    lhs.unsigned_abs()
+        .checked_rem(rhs.unsigned_abs())
+        .map_or(Value::Unknown, |rem| Value::Number(f64::from(rem)))
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -1331,11 +1351,13 @@ fn get_op_result(ast: &Ast, val_lhs: f64, val_rhs: f64) -> Value {
         Ast::Div { .. } => Value::Number(val_lhs / val_rhs),
         Ast::Mul { .. } => Value::Number(val_lhs * val_rhs),
         Ast::ModShift { operator, .. } => match operator {
-            ModShiftOperator::Left => Value::Number(f64::from(left_int << right_int)),
-            ModShiftOperator::Right => Value::Number(f64::from(left_int >> right_int)),
-            ModShiftOperator::Mod => {
-                Value::Number(f64::from(val_lhs.abs() as i32 % val_rhs.abs() as i32))
+            ModShiftOperator::Left => {
+                Value::Number(f64::from(left_int.wrapping_shl(right_int.cast_unsigned())))
             }
+            ModShiftOperator::Right => {
+                Value::Number(f64::from(left_int.wrapping_shr(right_int.cast_unsigned())))
+            }
+            ModShiftOperator::Mod => get_modulo(val_lhs as i32, val_rhs as i32),
         },
         Ast::LogicalAndOr { operator, .. } => match operator {
             LogicalAndOrOperator::And => Value::Number(if val_lhs != 0.0 && val_rhs != 0.0 {

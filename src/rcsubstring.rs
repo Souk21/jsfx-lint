@@ -7,6 +7,15 @@ use std::ops::{Deref, Range};
 use std::rc::Rc;
 use std::{cmp::PartialEq, ops::RangeBounds};
 
+/// Returns the closest char boundary at or before `index`
+pub fn floor_char_boundary(string: &str, index: usize) -> usize {
+    let mut index = index.min(string.len());
+    while !string.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 /// A reference-counted substring.
 #[derive(Clone, Eq)]
 pub struct RcSubString {
@@ -52,7 +61,11 @@ impl Deref for RcSubString {
             .as_ref()
             .map_or("", |s| s.as_ref())
             .get(self.range.clone())
-            .expect("Invalid range in RcSubString")
+            .unwrap_or_else(|| {
+                // `substr` only creates valid ranges
+                unexpected!("Invalid range {:?}", self.range);
+                ""
+            })
     }
 }
 
@@ -94,10 +107,8 @@ impl RcSubString {
 
     /// Returns the index of the line (1-based) at `pos` and the offset of `pos` in that line (0-based)
     pub fn line_pos_at_pos(&self, pos: usize) -> Option<(usize, usize)> {
-        let pos = pos + self.range.start;
-        let source = self.string.as_ref()?.as_ref();
         let mut line_start = 0;
-        for (idx, (_, line_len)) in Lines::new(source).enumerate() {
+        for (idx, (_, line_len)) in Lines::new(self).enumerate() {
             let line_end = line_start + line_len;
             if pos < line_end {
                 return Some((idx + 1, pos - line_start));
@@ -107,19 +118,24 @@ impl RcSubString {
         None
     }
 
+    /// Returns the part of the string in `range`.
+    /// Never panics: `range` is clamped to the string, and its bounds are moved back to the closest char boundary.
     pub fn substr<T: RangeBounds<usize>>(&self, range: T) -> Self {
         let range_start = match range.start_bound() {
-            std::ops::Bound::Included(i) => i + self.range.start,
+            std::ops::Bound::Included(i) => self.range.start.saturating_add(*i),
             std::ops::Bound::Unbounded => self.range.start,
-            std::ops::Bound::Excluded(_) => unreachable!(),
+            std::ops::Bound::Excluded(i) => self.range.start.saturating_add(*i).saturating_add(1),
         };
         let range_end = match range.end_bound() {
-            std::ops::Bound::Included(i) => self.range.start + i + 1,
-            std::ops::Bound::Excluded(i) => self.range.start + i,
+            std::ops::Bound::Included(i) => self.range.start.saturating_add(*i).saturating_add(1),
+            std::ops::Bound::Excluded(i) => self.range.start.saturating_add(*i),
             std::ops::Bound::Unbounded => self.range.end,
         };
-        let range = range_start.clamp(self.range.start, self.range.end)
-            ..range_end.clamp(self.range.start, self.range.end);
+        let source = self.string.as_deref().unwrap_or_default();
+        let start =
+            floor_char_boundary(source, range_start.clamp(self.range.start, self.range.end));
+        let end = floor_char_boundary(source, range_end.clamp(self.range.start, self.range.end));
+        let range = start..end.max(start);
         Self {
             string: self.string.clone(),
             range,

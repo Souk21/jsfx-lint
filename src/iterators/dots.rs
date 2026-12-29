@@ -14,12 +14,10 @@ impl<'a> Dots<'a> {
 impl Iterator for Dots<'_> {
     type Item = usize;
     fn next(&mut self) -> Option<Self::Item> {
-        let next = self.char_indices.next()?;
-        if next.1 == '.' {
-            Some(next.0)
-        } else {
-            self.next()
-        }
+        // Not recursive, as a long identifier would overflow the stack
+        self.char_indices
+            .find(|(_, char)| *char == '.')
+            .map(|(idx, _)| idx)
     }
 }
 

@@ -1,6 +1,7 @@
 use crate::issue_kind_to_string;
+use crate::rcsubstring::floor_char_boundary;
 use crate::{IssueKind, Severity, get_default_config, location::Location};
-use colored::Colorize;
+use colored::{ColoredString, Colorize};
 use std::io::Write;
 use std::{collections::HashMap, io::BufWriter};
 
@@ -17,10 +18,13 @@ pub struct IssueTracker {
 }
 
 impl IssueTracker {
-    pub const fn new_with_config(config: HashMap<IssueKind, Severity>) -> Self {
+    /// Issue kinds that are not in `config` use their default severity
+    pub fn new_with_config(config: HashMap<IssueKind, Severity>) -> Self {
+        let mut merged = get_default_config();
+        merged.extend(config);
         Self {
             issues: Vec::new(),
-            config,
+            config: merged,
         }
     }
 
@@ -42,12 +46,22 @@ impl IssueTracker {
             .count()
     }
 
-    pub fn add(&mut self, issue_kind: IssueKind, location: &Location, text: String) {
-        let severity = self
-            .config
-            .get(&issue_kind)
-            .expect("Unregistered issue kind")
-            .clone();
+    /// Add an issue. `location` can be a `&Location` or an `Option<&Location>`.
+    /// Only builtins have no location, and they are not linted, so `None` is not expected.
+    pub fn add<'a>(
+        &mut self,
+        issue_kind: IssueKind,
+        location: impl Into<Option<&'a Location>>,
+        text: String,
+    ) {
+        let Some(location) = location.into() else {
+            unexpected!("Issue without location: {text}");
+            return;
+        };
+        let severity = self.config.get(&issue_kind).cloned().unwrap_or_else(|| {
+            unexpected!("{issue_kind:?} has no default severity");
+            Severity::Warning
+        });
         self.issues.push(Issue {
             location: location.clone(),
             severity,
@@ -66,8 +80,14 @@ impl IssueTracker {
     }
 
     pub fn report(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        self.write_report(&mut BufWriter::new(std::io::stdout()))
+    }
+
+    pub fn write_report(
+        &mut self,
+        writer: &mut impl Write,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         self.sort();
-        let mut writer = BufWriter::new(std::io::stdout());
         for Issue {
             location,
             text,
@@ -75,17 +95,11 @@ impl IssueTracker {
             kind,
         } in &self.issues
         {
-            let color_fn = match severity {
-                Severity::Warning => <&str as Colorize>::yellow,
-                Severity::Error => <&str as Colorize>::red,
-                Severity::Style => <&str as Colorize>::blue,
+            let (color_fn, severity_str): (fn(&str) -> ColoredString, _) = match severity {
+                Severity::Warning => (|s| s.yellow(), "warning"),
+                Severity::Error => (|s| s.red(), "error"),
+                Severity::Style => (|s| s.blue(), "style"),
                 Severity::Silent => continue,
-            };
-            let severity_str = match severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-                Severity::Style => "style",
-                Severity::Silent => unreachable!(),
             };
 
             let printable = location.to_printable()?;
@@ -109,22 +123,23 @@ impl IssueTracker {
             let point_at = line_col.start_column;
             let mut pointer_padding = " ".repeat(point_at.saturating_sub(1));
             let pointer_end = line_col.end_column;
-            let mut pointer_len = pointer_end.saturating_sub(point_at);
+            // At least 1, for issues at the end of the source
+            let mut pointer_len = pointer_end.saturating_sub(point_at).max(1);
             let arrow = "-->".blue().bold();
-            let kind_str = issue_kind_to_string(kind);
             writeln!(
                 writer,
                 "{arrow_padding}{arrow} {} ({})",
                 printable.location_text,
-                kind_str.italic()
+                issue_kind_to_string(kind).italic()
             )?;
             let mut line = printable.line;
             let max_len = 120;
             if line.len() > max_len {
                 let start = line_col.start_column.saturating_sub(max_len / 2);
-                let mut end = line_col.start_column.saturating_add(max_len / 2);
-                end = end.clamp(start, line.len());
-                line = &line[start..end];
+                let start = floor_char_boundary(line, start);
+                let end = line_col.start_column.saturating_add(max_len / 2);
+                let end = floor_char_boundary(line, end).max(start);
+                line = line.get(start..end).unwrap_or_default();
                 pointer_padding = " ".repeat(point_at.saturating_sub(1 + start));
                 let pointer_end = line_col.end_column.clamp(start, end);
                 pointer_len = pointer_end.saturating_sub(point_at);

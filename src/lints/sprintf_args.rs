@@ -1,6 +1,6 @@
 use crate::functions::{FunCall, ParamKind};
+use crate::static_regex::static_regex;
 use crate::{IssueKind, Program, issue::IssueTracker};
-use regex::Regex;
 use std::rc::Rc;
 
 /// Report mistakes with sprintf arguments
@@ -23,7 +23,7 @@ fn warn_sprintf_args(fun_call: &Rc<FunCall>, issues: &mut IssueTracker) {
     let Some(formats) = fun_call.params.get(1) else {
         return;
     };
-    let reg = Regex::new(r"(%%[^{% ]+)|(%[^{% ]+)").unwrap();
+    let reg = static_regex(r"(%%[^{% ]+)|(%[^{% ]+)");
     for format in formats {
         if let ParamKind::StringValue { value } = &format.kind {
             // Count "%"

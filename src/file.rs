@@ -1,4 +1,6 @@
-use crate::{issue::IssueTracker, preprocessor, program::Program, rcsubstring::RcSubString};
+#[cfg(test)]
+use crate::{issue::IssueTracker, program::Program};
+use crate::{preprocessor, rcsubstring::RcSubString};
 use std::io::{Read, Write};
 use std::process::Stdio;
 use std::rc::Rc;
@@ -37,7 +39,7 @@ impl File {
     ) -> Result<Self, Box<dyn Error>> {
         // Replace tabs with spaces to avoid issues with error reporting and formatting.
         let raw = fs::read_to_string(&full_path)?.replace('\t', "    ");
-        let (processed, diffs) = preprocessor::preprocess(&raw);
+        let (processed, diffs) = preprocessor::preprocess(&raw)?;
         Ok(Self {
             full_path: Some(full_path),
             short_path: Some(short_path),
@@ -48,16 +50,16 @@ impl File {
         })
     }
 
-    pub fn from_str(source: &str) -> Self {
-        let (processed, pp_chunks) = preprocessor::preprocess(source);
-        Self {
+    pub fn from_str(source: &str) -> Result<Self, Box<dyn Error>> {
+        let (processed, pp_chunks) = preprocessor::preprocess(source)?;
+        Ok(Self {
             full_path: None,
             short_path: None,
             processed: RcSubString::from_str(&processed),
             raw: String::from(source),
             is_entry: true,
             pp_chunks,
-        }
+        })
     }
 
     pub fn from_cli_arg(arg: &String) -> Result<Self, Box<dyn Error>> {
@@ -67,21 +69,17 @@ impl File {
             .map_or("", |parent| parent.to_str().unwrap_or(""));
         let short_path = file_path
             .strip_prefix(parent_path)
-            .expect("file_path should start with parent_path")
+            .unwrap_or(file_path)
             .into();
         Self::from_filesystem(file_path.to_string(), short_path, true)
     }
 
     /// Creates a File from a string, preprocesses it, and runs the linter with the default configuration.
-    /// This is useful for testing and quick checks.
+    #[cfg(test)]
     pub fn lint_with_default_config(source: &str) -> (Program, IssueTracker) {
-        let file = Self::from_str(source);
-        let self_rc = Rc::new(file);
+        let file = Rc::new(Self::from_str(source).unwrap());
         let mut issues = IssueTracker::new();
-        // It's safe to unwrap here because the `File` doesn't have a path,
-        // so it won't have any issues related to follow imports.
-        let program = Program::from_file(&self_rc, &mut issues)
-            .expect("from_file shouldn't return Error with a File with no path");
+        let program = Program::from_file(&file, &mut issues).unwrap();
         program.lint(&mut issues);
         (program, issues)
     }
@@ -108,7 +106,9 @@ impl File {
             iter.collect::<PathBuf>().to_string_lossy().to_string()
         }
         let import_path = Path::new(import_path);
-        let parent_dir = Path::new(fx_path).parent().expect("Can't find parent dir");
+        let Some(parent_dir) = Path::new(fx_path).parent() else {
+            return FindImportRealPathResult::NotFound;
+        };
         // https://askjf.com/index.php?q=7154s
         // If you specify a relative_path, e.g a/b/c.jsfx-inc
         if import_path.is_relative() {
@@ -175,57 +175,47 @@ impl File {
         }
     }
 
-    fn eel_pp_path() -> PathBuf {
+    fn eel_pp_path() -> Result<PathBuf, Box<dyn Error>> {
         let name = if cfg!(target_os = "windows") {
             "eel_pp.exe"
         } else if cfg!(target_os = "linux") || cfg!(target_os = "macos") {
             "eel_pp"
         } else {
-            panic!("Unsupported target os")
+            return Err("Unsupported target os".into());
         };
         if cfg!(test) {
             // The directory of the test executable depends on the version of Cargo
-            return Path::new(env!("OUT_DIR")).join(name);
+            return Ok(Path::new(env!("OUT_DIR")).join(name));
         }
         // For now, the eel_pp binary is required to be in the same directory (or the parent, see below) as the executable
-        let binary_path = std::env::current_exe().expect("Couldn't get current exe path");
-        let binary_dir = binary_path
-            .parent()
-            .expect("Couldn't get parent dir")
-            .to_str()
-            .expect("Couldn't convert path to str");
-
-        let path = Path::new(binary_dir).join(name);
-        if path.exists() {
-            return path;
-        }
-        // Check in parent dir (useful for development, as sometimes the binary ends up in the deps/ directory)
-        if let Some(path) = Path::new(binary_dir).parent() {
-            let path = path.join(name);
-            if path.exists() {
-                return path;
-            }
-        }
-        panic!("eel_pp not found in the same directory as the executable");
+        let binary_path = std::env::current_exe()?;
+        // Also check in the parent dir (useful for development, as sometimes the binary ends up in the deps/ directory)
+        binary_path
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .map(|dir| dir.join(name))
+            .find(|path| path.exists())
+            .ok_or_else(|| "eel_pp not found in the same directory as the executable".into())
     }
 
-    pub fn preprocess_str(source: &str) -> String {
-        let path = Self::eel_pp_path();
+    pub fn preprocess_str(source: &str) -> Result<String, Box<dyn Error>> {
+        let path = Self::eel_pp_path()?;
         let mut command = std::process::Command::new(path)
             .arg("-")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn()
-            .expect("Failed to spawn eel_pp");
-        let mut stdin = command.stdin.take().expect("Failed to open stdin");
+            .spawn()?;
+        let mut stdin = command.stdin.take().ok_or("Failed to open eel_pp stdin")?;
         let string = source.to_string();
         std::thread::spawn(move || {
-            stdin
-                .write_all(string.as_bytes())
-                .expect("Failed to write to stdin");
+            // This fails if eel_pp exits before reading everything. What it did output is still used.
+            let _ = stdin.write_all(string.as_bytes());
         });
-        let output = command.wait_with_output().expect("Failed to read stdout");
-        String::from(str::from_utf8(&output.stdout).unwrap_or_default())
+        let output = command.wait_with_output()?;
+        Ok(String::from(
+            str::from_utf8(&output.stdout).unwrap_or_default(),
+        ))
     }
 
     pub fn get_printable_path(&self) -> &str {
@@ -238,6 +228,6 @@ impl File {
     pub fn from_stdin() -> Result<Self, Box<dyn Error>> {
         let mut buf = String::new();
         std::io::BufReader::new(std::io::stdin().lock()).read_to_string(&mut buf)?;
-        Ok(Self::from_str(&buf))
+        Self::from_str(&buf)
     }
 }

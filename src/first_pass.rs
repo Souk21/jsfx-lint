@@ -1,20 +1,18 @@
 use std::{collections::HashMap, error::Error, rc::Rc};
 
-use lrlex::{LRNonStreamingLexerDef, lrlex_mod};
-use regex::Regex;
+use lrlex::LRNonStreamingLexerDef;
 
 use crate::{
-    File, IssueKind, RcSubString,
+    File, IssueKind, RcSubString, grammar,
     issue::IssueTracker,
     location::{LineCol, Location},
     meta::parse_metas,
     section::Chunk,
+    static_regex::static_regex,
 };
 use crate::{file::FindImportResult, iterators::lines::Lines};
 
 use super::{Meta, Section};
-// Bring the lexer for `eel2.l` into scope.
-lrlex_mod!("../grammar/eel2.l");
 
 /// Contains the parsed `Metas` and the `AST` for sections of a file and all its imports
 #[derive(Debug)]
@@ -44,7 +42,7 @@ impl FirstPass {
         file: &Rc<File>,
         issues: &mut IssueTracker,
     ) -> Result<Self, Box<dyn Error>> {
-        let lexer_def = eel2_l::lexerdef();
+        let lexer_def = grammar::lexerdef();
         let mut first_pass = Self::new(file, &lexer_def, issues);
         first_pass.follow_imports(file, issues)?;
         Ok(first_pass)
@@ -247,7 +245,7 @@ fn parse_sections(
     let mut first_section_pos = None;
     let mut char_pos = 0;
     // (?m) is multiline flag, so that ^ matches start of each line
-    let regex = Regex::new(r"(?m)^@").unwrap();
+    let regex = static_regex(r"(?m)^@");
     'sections: for (line_idx, (line, line_len)) in Lines::new(source).enumerate() {
         if !line.starts_with('@') {
             char_pos += line_len;
@@ -263,7 +261,7 @@ fn parse_sections(
             source.len()
         } else {
             // Skip the line were parsing now
-            regex.find(&source[line_end..]).map_or_else(
+            regex.find(&source.substr(line_end..)).map_or_else(
                 || source.len(),
                 |m| {
                     // Don't forget to add the length that was skipped

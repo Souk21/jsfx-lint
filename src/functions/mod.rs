@@ -150,7 +150,10 @@ fn extract_prefix_if_exists(
     matching_function: &Option<Rc<Fun>>,
 ) {
     if let Some(found) = &matching_function {
-        let this_prefix = name.substr(0..name.len() - found.name.len() - 1);
+        debug_assert!(name.len() > found.name.len(), "{name} has no prefix");
+        // +1 for the dot
+        let prefix_len = name.len().saturating_sub(found.name.len() + 1);
+        let this_prefix = name.substr(0..prefix_len);
         *prefix = Some(this_prefix);
     }
 }

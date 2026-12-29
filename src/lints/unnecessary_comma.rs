@@ -32,7 +32,8 @@ fn warn_unnecessary_comma_in_fun(program: &Program, issues: &mut IssueTracker) {
                     continue;
                 };
                 let Ast::Unnecessary { lex } = &commas.ast else {
-                    panic!("Expected Ast::Unnecessary");
+                    unexpected!("Expected Ast::Unnecessary, got {}", commas.ast);
+                    continue;
                 };
                 issues.add(
                     IssueKind::UnnecessaryComma,
@@ -60,7 +61,10 @@ fn warn_unnecessary_comma_in_fun_arg(program: &Program, issues: &mut IssueTracke
                 else {
                     continue;
                 };
-                let fun_name = identifier.ast.identifier().expect("Fn without identifier");
+                let Some(fun_name) = identifier.ast.identifier() else {
+                    unexpected!("Expected an identifier, got {}", identifier.ast);
+                    continue;
+                };
                 for arg in args {
                     let Ast::Arg {
                         leading_commas,
@@ -93,7 +97,10 @@ fn warn_unnecessary_comma_in_modifier(program: &Program, issues: &mut IssueTrack
                 else {
                     continue;
                 };
-                let fun_name = identifier.ast.identifier().expect("Fn without identifier");
+                let Some(fun_name) = identifier.ast.identifier() else {
+                    unexpected!("Expected an identifier, got {}", identifier.ast);
+                    continue;
+                };
                 for modifier in modifiers {
                     let Ast::FunMod {
                         commas: Some(commas),
@@ -139,7 +146,10 @@ fn warn_unnecessary_comma_in_modifier_arg(program: &Program, issues: &mut IssueT
                     else {
                         continue;
                     };
-                    let fun_name = identifier.ast.identifier().expect("Fn without identifier");
+                    let Some(fun_name) = identifier.ast.identifier() else {
+                        unexpected!("Expected an identifier, got {}", identifier.ast);
+                        continue;
+                    };
                     for arg in args {
                         let Ast::Arg {
                             leading_commas: comma_count,

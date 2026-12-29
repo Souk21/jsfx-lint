@@ -6,7 +6,8 @@ pub(super) fn collect_args(args_ast: &Vec<LocatedAst>) -> Vec<Arg> {
     let mut args_vec = Vec::new();
     for a in args_ast {
         let Ast::Arg { identifier, .. } = &a.ast else {
-            panic!("Expected Ast::Arg")
+            unexpected!("Expected Ast::Arg, got {}", a.ast);
+            continue;
         };
         let (Ast::Identifier {
             value: arg_name,
@@ -17,7 +18,8 @@ pub(super) fn collect_args(args_ast: &Vec<LocatedAst>) -> Vec<Arg> {
             is_ref,
         }) = &identifier.ast
         else {
-            panic!("Identifier should be Ast::Identifier or Ast::StringIdentifier");
+            unexpected!("Expected an identifier, got {}", identifier.ast);
+            continue;
         };
         let is_str = matches!(identifier.ast, Ast::StringIdentifier { .. });
         args_vec.push(Arg {

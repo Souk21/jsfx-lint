@@ -31,16 +31,18 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                     let param_is_incorrect_arg =
                         param_is_incorrect_arg(param, fun_call, section, program);
                     // Ignore file_var() because it can accept both a namespace or a value
-                    if (param_is_value || param_is_incorrect_arg)
-                        && param_index < fun.args.len()
-                        && fun.name.as_str() != "file_var"
+                    let Some(declared_arg) = fun.args.get(param_index) else {
+                        // Variadic argument
+                        continue;
+                    };
+                    if (param_is_value || param_is_incorrect_arg) && fun.name.as_str() != "file_var"
                     {
                         issues.add(
                             IssueKind::ArgMustBeNamespace,
                             &param.location,
                             format!(
                                 "{}() arg {} must be a namespace",
-                                fun.name, fun.args[param_index].name
+                                fun.name, declared_arg.name
                             ),
                         );
                     }
@@ -62,16 +64,15 @@ fn param_is_incorrect_arg(
     let Depth::Nested { parent_fun: parent } = fun_call.depth else {
         return false;
     };
-    let parent = section
-        .uuid_to_fun_defs
-        .get(&parent)
-        .or_else(|| {
-            program
-                .sections
-                .get("init")
-                .map(|s| s.uuid_to_fun_defs.get(&parent))?
-        })
-        .expect("Parent was not found");
+    let Some(parent) = section.uuid_to_fun_defs.get(&parent).or_else(|| {
+        program
+            .sections
+            .get("init")
+            .map(|s| s.uuid_to_fun_defs.get(&parent))?
+    }) else {
+        unexpected!("Parent function not found");
+        return false;
+    };
     let name_rc = RcSubString::from_str(name.as_str());
     match parent.classify_variable(&name_rc, false) {
         VarKind::RefArg { .. }

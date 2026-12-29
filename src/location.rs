@@ -80,14 +80,17 @@ impl Location {
     /// Returns the line (0-based) and column (0-based) of a character index in a source string.
     pub fn char_idx_to_line_and_col(source: &str, position: usize) -> (usize, usize) {
         let mut line_start = 0;
-        for (line_idx, (_, line_len)) in Lines::new(source).enumerate() {
+        let mut last = (0, 0);
+        for (line_idx, (line, line_len)) in Lines::new(source).enumerate() {
             let line_end = line_start + line_len;
             if position >= line_start && position < line_end {
                 return (line_idx, position - line_start);
             }
+            last = (line_idx, line.len());
             line_start = line_end;
         }
-        (0, 0)
+        // End of the source
+        last
     }
 
     pub fn char_range_to_line_col(source: &str, range: &std::ops::Range<usize>) -> LineCol {
@@ -105,6 +108,7 @@ impl Location {
     pub fn to_processed_char_range(&self) -> std::ops::Range<usize> {
         let mut start_pos = 0;
         let mut end_pos = 0;
+        let mut found = false;
         for (line_idx, (_, line_len)) in Lines::new(&self.file.processed).enumerate() {
             let found_start = line_idx >= self.line_col.start_line;
             let found_end = line_idx >= self.line_col.end_line;
@@ -115,11 +119,20 @@ impl Location {
                 end_pos += line_len;
             }
             if found_start && found_end {
-                return start_pos + self.line_col.start_column - 1
-                    ..end_pos + self.line_col.end_column - 1;
+                found = true;
+                break;
             }
         }
-        panic!("Didn't find the line in the processed source");
+        debug_assert!(
+            found,
+            "Line not found in the processed source: {:?}",
+            self.line_col
+        );
+        // If the line doesn't exist, this is the end of the source
+        let len = self.file.processed.len();
+        let start = (start_pos + self.line_col.start_column.saturating_sub(1)).min(len);
+        let end = (end_pos + self.line_col.end_column.saturating_sub(1)).min(len);
+        start..end.max(start)
     }
 
     pub fn to_printable(&self) -> Result<Printable<'_>, Box<dyn std::error::Error>> {
@@ -136,7 +149,7 @@ impl Location {
                     .processed
                     .lines()
                     .nth(processed_line_col.start_line)
-                    .expect("Line should be found in processed source");
+                    .unwrap_or_default();
                 let raw_line_col = Self::char_range_to_line_col(&self.file.raw, &pp_block);
                 // Use `raw` for the location text, so it points to the pp block
                 let location_text = format!(
@@ -153,27 +166,33 @@ impl Location {
                 })
             }
             Position::Normal(start_idx) => {
-                if let Position::Normal(end_idx) = end {
-                    // Use `raw` as a source for normal code
-                    let source = &self.file.raw;
-                    let range = start_idx..end_idx;
-                    let raw_line_col = Self::char_range_to_line_col(source, &range);
-                    let line = source.lines().nth(raw_line_col.start_line).unwrap();
-                    // Use 'raw' for the location as well
-                    let location_text = format!(
-                        "{}:{}:{}",
-                        self.file.get_printable_path(),
-                        raw_line_col.start_line + 1,
-                        raw_line_col.start_column
-                    );
-                    return Ok(Printable {
-                        line,
-                        location_text,
-                        shown_line_col: raw_line_col,
-                        in_preprocessor: false,
-                    });
-                }
-                panic!("Start is normal code but end position is in preprocessor block");
+                let end_idx = match end {
+                    Position::Normal(end_idx) => end_idx,
+                    // Code starts before the block and ends with generated code, so include the entire block
+                    // e.g. `x = <? printf("1") ?>;`
+                    Position::InPreProcessorBlock { pp_block } => pp_block.end,
+                };
+                // Use `raw` as a source for normal code
+                let source = &self.file.raw;
+                let range = start_idx..end_idx;
+                let raw_line_col = Self::char_range_to_line_col(source, &range);
+                let line = source
+                    .lines()
+                    .nth(raw_line_col.start_line)
+                    .unwrap_or_default();
+                // Use 'raw' for the location as well
+                let location_text = format!(
+                    "{}:{}:{}",
+                    self.file.get_printable_path(),
+                    raw_line_col.start_line + 1,
+                    raw_line_col.start_column
+                );
+                Ok(Printable {
+                    line,
+                    location_text,
+                    shown_line_col: raw_line_col,
+                    in_preprocessor: false,
+                })
             }
         }
     }
@@ -217,7 +236,7 @@ mod tests {
         let epilogue = "\nc = 3;";
         let expected_block = "very_long_identifier = 2;";
         let source = format!("{prelude}{block}{epilogue}");
-        let file = File::from_str(&source);
+        let file = File::from_str(&source).unwrap();
         assert_eq!(
             Location::processed_char_idx_to_raw_char_idx(&file, 0)?,
             Position::Normal(0)
@@ -254,7 +273,7 @@ mod tests {
         let epilogue = "\nc = 3;";
         let source = format!("{prelude}{block}{epilogue}");
         let expected_block = "b = 2;\n".repeat(100);
-        let file = File::from_str(&source);
+        let file = File::from_str(&source).unwrap();
         assert_eq!(
             Location::processed_char_idx_to_raw_char_idx(&file, 0)?,
             Position::Normal(0)
@@ -308,7 +327,7 @@ mod tests {
         let epilogue = "\nc = 3;";
         let expected_block = "very_long_identifier = 2;";
         let source = format!("{prelude}{block}{epilogue}");
-        let file = File::from_str(&source);
+        let file = File::from_str(&source).unwrap();
         assert_eq!(
             Location::processed_char_idx_to_raw_char_idx(&file, 0)?,
             Position::Normal(0)
@@ -356,7 +375,7 @@ mod tests {
         let epilogue = "\nc = 3;";
         let expected_block = "identifier = 2;";
         let source = format!("{prelude}{block}{epilogue}");
-        let file = Rc::new(File::from_str(&source));
+        let file = Rc::new(File::from_str(&source).unwrap());
         let location = Location {
             section: None,
             file: file.clone(),

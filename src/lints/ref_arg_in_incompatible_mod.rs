@@ -13,9 +13,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                         if arg.is_ref {
                             issues.add(
                                 IssueKind::RefArgInIncompatibleModifier,
-                                arg.location.as_ref().expect(
-                                    "All non-builtin function's arg should have a location.",
-                                ),
+                                arg.location.as_ref(),
                                 "Ref arg are only allowed in global()".into(),
                             );
                         }

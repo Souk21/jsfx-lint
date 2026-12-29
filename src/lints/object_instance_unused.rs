@@ -47,10 +47,10 @@ fn check_fun_def(
             continue;
         }
         already_checked.insert(fun_access.uuid);
-        let fun_access_origin = fun_access
-            .origin
-            .get_uuid()
-            .expect("Variable is a ref/instance/this so it must have an origin");
+        let Some(fun_access_origin) = fun_access.origin.get_uuid() else {
+            unexpected!("Variable is a ref/instance/this so it must have an origin");
+            continue;
+        };
         if *fun_access_origin != fun_access.uuid {
             // That means that this fun access is from a nested function
             continue;
@@ -128,8 +128,9 @@ fn report(
     let mut names = String::new();
     // Report up to 5 names
     let end_idx = min(5, global_access_referring_to_origin.len());
-    for (i, acc) in global_access_referring_to_origin[..end_idx]
+    for (i, acc) in global_access_referring_to_origin
         .iter()
+        .take(end_idx)
         .enumerate()
     {
         names.push('`');

@@ -19,7 +19,7 @@ impl<'a> Iterator for Lines<'a> {
     type Item = (&'a str, usize);
     fn next(&mut self) -> Option<Self::Item> {
         self.it.next().map(|(range, len)| {
-            let ret = &self.string[range];
+            let ret = self.string.get(range).unwrap_or_default();
             (ret, len)
         })
     }
@@ -123,6 +123,13 @@ mod tests {
         assert_eq!(lines[0], ("a", 2));
         assert_eq!(lines[1], ("b", 3));
         assert_eq!(lines[2], ("c", 1));
+    }
+
+    #[test]
+    fn lone_carriage_return() {
+        let source = "\ré\nb";
+        let lines = Lines::new(source).collect::<Vec<_>>();
+        assert_eq!(lines, vec![("\ré", 4), ("b", 1)]);
     }
 
     #[test]

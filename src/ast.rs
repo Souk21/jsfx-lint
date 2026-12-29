@@ -144,23 +144,17 @@ impl Ast {
         }
     }
 
+    /// Joins a string with the ones following it (e.g. `"a" "b"`). Empty if this is not an `Ast::String`.
     pub fn get_entire_string(&self) -> String {
-        let Self::String { value, next } = &self else {
-            panic!("Expected AST::String");
-        };
-        let mut next = next;
-        let mut ret = value.to_string();
-        while let Some(ast_loc) = next {
-            if let Self::String {
-                value,
-                next: next_str,
-            } = &ast_loc.ast
-            {
-                ret += value;
-                next = next_str;
-            } else {
-                break;
-            }
+        debug_assert!(
+            matches!(self, Self::String { .. }),
+            "Expected Ast::String, got {self}"
+        );
+        let mut ret = String::new();
+        let mut cur = Some(self);
+        while let Some(Self::String { value, next }) = cur {
+            ret += value;
+            cur = next.as_ref().map(|ast_loc| &ast_loc.ast);
         }
         ret
     }

@@ -14,8 +14,9 @@ use crate::{access::var_kind::VarKind, scopes::GlobalScope, section::Section};
 use super::FunCall;
 
 impl Fun {
+    /// Returns `None` if `ast_loc` is not a function definition.
     /// Bootstraps a `Fun` that still needs to have symbols/scope collected etc
-    pub fn start_setup(ast_loc: &LocatedAst, fun_calls_in_this_fn: &[FunCall]) -> Self {
+    pub fn start_setup(ast_loc: &LocatedAst, fun_calls_in_this_fn: &[FunCall]) -> Option<Self> {
         let Ast::Fun {
             identifier,
             args: args_opt,
@@ -25,12 +26,13 @@ impl Fun {
             ..
         } = &ast_loc.ast
         else {
-            panic!("Expected AST::Fn");
+            unexpected!("Expected Ast::Fun, got {}", ast_loc.ast);
+            return None;
         };
-        let fun_name = identifier
-            .ast
-            .identifier()
-            .expect("Non identifier in identifier position");
+        let Some(fun_name) = identifier.ast.identifier() else {
+            unexpected!("Expected an identifier, got {}", identifier.ast);
+            return None;
+        };
         let args_vec = args_opt
             .as_ref()
             .map_or_else(Vec::new, super::args::collect_args);
@@ -41,7 +43,7 @@ impl Fun {
                 .iter()
                 .map(|fun_call| fun_call.fun.as_ref())
                 .any(|fun| fun.is_some_and(|fun| fun.has_side_effects));
-        Self {
+        Some(Self {
             name: fun_name.clone(),
             args: args_vec,
             // Context will be set after the scope is collected, in `finish_setup`
@@ -52,7 +54,7 @@ impl Fun {
             uuid: *uuid,
             scope: FunScope::new(),
             has_side_effects,
-        }
+        })
     }
 
     pub fn finish_setup(
@@ -88,19 +90,11 @@ impl Fun {
     }
 
     pub fn get_arg(&self, index: usize) -> Option<&Arg> {
-        if index < self.args.len() {
-            Some(&self.args[index])
-        } else if self.is_builtin {
-            self.args.last().and_then(|last| {
-                if last.name.as_str() == "..." {
-                    Some(last)
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        }
+        self.args.get(index).or_else(|| {
+            self.args
+                .last()
+                .filter(|last| self.is_builtin && last.name.as_str() == "...")
+        })
     }
 
     fn find_fun_arg(&self, identifier: &RcSubString) -> Option<(ArgIndex, &Arg)> {
@@ -173,11 +167,12 @@ impl Fun {
             .iter()
             .enumerate()
             .find(|(_, arg)| identifier_refers_to_fun_ref_arg(arg, identifier))
-            .map(|(arg_index, arg)| {
-                let suffix = identifier
-                    .extract_suffix(&arg.name)
-                    .expect("identifier should start with arg name");
-                (suffix, arg_index)
+            .and_then(|(arg_index, arg)| {
+                let Some(suffix) = identifier.extract_suffix(&arg.name) else {
+                    unexpected!("{identifier} should start with {}", arg.name);
+                    return None;
+                };
+                Some((suffix, arg_index))
             })
     }
 
