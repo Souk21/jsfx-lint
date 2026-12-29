@@ -60,6 +60,7 @@ mod line_table;
 mod lints;
 mod located_ast;
 pub mod location;
+pub mod lsp;
 mod meta;
 #[cfg(test)]
 mod no_panic_tests;

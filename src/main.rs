@@ -6,6 +6,7 @@ use std::rc::Rc;
 use jsfx_lint::config;
 use jsfx_lint::file::File;
 use jsfx_lint::issue::{IssueTracker, write_report};
+use jsfx_lint::lsp;
 use jsfx_lint::program::Program;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -17,9 +18,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let args: Vec<String> = env::args().collect();
     if args.len() != 2 {
-        return Err("Usage: jsfx-lint [filepath | -]".into());
+        return Err("Usage: jsfx-lint [filepath | - | --lsp]".into());
     }
     let path = &args[1];
+    if path == "--lsp" {
+        return lsp::run_stdio();
+    }
     let entry_file = if path == "-" {
         Rc::new(File::from_stdin()?)
     } else {

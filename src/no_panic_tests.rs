@@ -6,6 +6,11 @@
 use crate::IssueKind;
 use crate::file::File;
 use crate::issue::write_report;
+use crate::lsp::completion::Completer;
+use crate::lsp::program_symbols::Linked;
+use crate::lsp::symbol::{Builtins, Document};
+use crate::lsp::{definition, hover, inlay_hints, outline, references, semantic_tokens};
+use lsp_types::Position;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -68,8 +73,28 @@ const SNIPPETS: [&str; 46] = [
 ];
 
 fn exercise(source: &str) {
-    let (_, issues) = File::lint_with_default_config(source);
+    let (program, issues) = File::lint_with_default_config(source);
+    inlay_hints::inlay_hints(&program, &issues, &program.files);
     let _ = write_report(&issues.into_issues(), &mut std::io::sink());
+    let completer = Completer::new(true);
+    let builtins = Builtins::new();
+    let linked = Linked::default();
+    let document = Document::new(source, &linked, &builtins);
+    outline::outline(&document);
+    semantic_tokens::semantic_tokens(&document);
+    for (line_idx, line) in source.split('\n').enumerate() {
+        for column in [0, line.len() / 2, line.len()] {
+            let position = Position::new(
+                u32::try_from(line_idx).unwrap(),
+                u32::try_from(column).unwrap(),
+            );
+            completer.complete(source, position, &linked);
+            definition::find(&document, position);
+            references::find(&document, position, true);
+            hover::hover(&document, position, None);
+            definition::import_at(source, position);
+        }
+    }
 }
 
 struct Rng(u64);
