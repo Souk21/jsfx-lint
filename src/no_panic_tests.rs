@@ -79,9 +79,7 @@ const SNIPPETS: [&str; 46] = [
 
 fn exercise(source: &str) {
     let (program, issues) = File::lint_with_default_config(source);
-    for hints in
-        inlay_hints::inlay_hints(&program, &issues, &program.files, &HintSettings::default())
-    {
+    for hints in inlay_hints::inlay_hints(&program, &issues, &program.files, &HintSettings::all()) {
         colors::document_colors(source, &hints.colors);
     }
     let issues = issues.into_issues();

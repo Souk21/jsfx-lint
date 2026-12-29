@@ -369,7 +369,7 @@
                 },
                 "jsfx-plus.inlayHints.constants": {
                     "type": "boolean",
-                    "default": true,
+                    "default": false,
                     "markdownDescription": "Show the value of the variables that never change, where they are read."
                 },
                 "jsfx-plus.inlayHints.sliders": {

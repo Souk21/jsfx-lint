@@ -18,8 +18,8 @@ The severity of the lints is in `initializationOptions`, for example
 diagnostic is the name of its lint. If a variable is never read or never written, the first place where it's used has the
 severity of the lint, and the other ones are hints, which VS Code highlights without listing them as problems.
 
-Inlay hints can be disabled in the same places as `lints`, for example `{"inlayHints": {"pins": false}}`. All of them are on by
-default: `constants`, `sliders`, `pins`, `magicNumbers`, `parameterNames` and `blockEnds`.
+Inlay hints can be enabled or disabled in the same places as `lints`, for example `{"inlayHints": {"pins": false}}`.
+`sliders`, `pins`, `magicNumbers`, `parameterNames` and `blockEnds` are on by default, and `constants` is off.
 `{"codeLens": {"references": false}}` hides the number of references of the functions.
 
 `{"liveValues": true}` enables [live values](#live-values), which are off by default.

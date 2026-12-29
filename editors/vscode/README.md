@@ -102,16 +102,14 @@ Set the severity of each [lint](https://github.com/Souk21/jsfx-lint/blob/HEAD/do
 
 ### Inlay hints
 
-All of them are on by default:
-
-| Setting | Shows |
-| --- | --- |
-| `jsfx-plus.inlayHints.constants` | Value of variables that never change |
-| `jsfx-plus.inlayHints.sliders` | `sliderN`, next to the variable of a slider ![Slider Inlay Hint](https://github.com/Souk21/jsfx-lint/raw/HEAD/editors/vscode/img/inlayslider.png) |
-| `jsfx-plus.inlayHints.pins` | Channel names, next to `splN` ![splN Pin Inlay Hint](https://github.com/Souk21/jsfx-lint/raw/HEAD/editors/vscode/img/inlaypin.png) |
-| `jsfx-plus.inlayHints.magicNumbers` | Meaning of some numbers, e.g. `L. Click` for `mouse_cap & 1` ![Magic Numbers Inlay Hint](https://github.com/Souk21/jsfx-lint/raw/HEAD/editors/vscode/img/magic.png) |
-| `jsfx-plus.inlayHints.parameterNames` | Parameter names in calls |
-| `jsfx-plus.inlayHints.blockEnds` | What a long block is, at its end |
+| Setting | Shows | Default |
+| --- | --- | --- |
+| `jsfx-plus.inlayHints.constants` | Value of variables that never change | `false` |
+| `jsfx-plus.inlayHints.sliders` | `sliderN`, next to the variable of a slider ![Slider Inlay Hint](https://github.com/Souk21/jsfx-lint/raw/HEAD/editors/vscode/img/inlayslider.png) | `true` |
+| `jsfx-plus.inlayHints.pins` | Channel names, next to `splN` ![splN Pin Inlay Hint](https://github.com/Souk21/jsfx-lint/raw/HEAD/editors/vscode/img/inlaypin.png) | `true` |
+| `jsfx-plus.inlayHints.magicNumbers` | Meaning of some numbers, e.g. `L. Click` for `mouse_cap & 1` ![Magic Numbers Inlay Hint](https://github.com/Souk21/jsfx-lint/raw/HEAD/editors/vscode/img/magic.png) | `true` |
+| `jsfx-plus.inlayHints.parameterNames` | Parameter names in calls | `true` |
+| `jsfx-plus.inlayHints.blockEnds` | What a long block is, at its end | `true` |
 
 ### Syntax highlighting
 

@@ -781,7 +781,9 @@ fn hover_shows_constants() {
 
 #[test]
 fn inlay_hints() {
-    let client = Client::new();
+    let client = Client::with_params(json!({
+        "initializationOptions": {"inlayHints": {"constants": true}},
+    }));
     let uri = client.uri("a.jsfx");
     client.open(&uri, "desc:a\n@init\na = 1;\nx = a;\nx = a;\n");
     client.diagnostics(&uri, 1);
@@ -1160,7 +1162,9 @@ fn files_that_import_each_other() {
 
 #[test]
 fn hints_of_imports() {
-    let client = Client::new();
+    let client = Client::with_params(json!({
+        "initializationOptions": {"inlayHints": {"constants": true}},
+    }));
     let text = "@gfx\ny = SIZE;\nz = OTHER;\ny = gain;\n";
     client.save("lib.jsfx-inc", text);
     let import = client.uri("lib.jsfx-inc");
@@ -1203,7 +1207,7 @@ fn hints_of_imports() {
 fn refreshes_hints_and_colors() {
     let client = Client::with_params(json!({
         "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
-        "initializationOptions": {"colorsChanged": true, "inlayHints": {"parameterNames": false}},
+        "initializationOptions": {"colorsChanged": true, "inlayHints": {"constants": true, "parameterNames": false}},
     }));
     let next_refresh = || {
         let Message::Request(request) = client.receive() else {
@@ -1258,6 +1262,7 @@ fn refreshes_hints_and_colors() {
 fn refreshes_hints_of_imports() {
     let client = Client::with_params(json!({
         "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
+        "initializationOptions": {"inlayHints": {"constants": true}},
     }));
     let text = "@gfx\ny = SIZE;\n";
     client.save("refreshed.jsfx-inc", text);

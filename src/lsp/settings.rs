@@ -1,4 +1,4 @@
-//! Settings of the editor that choose what is shown. Everything is on by default. The severity of the lints is in `config.rs`.
+//! Settings of the editor that choose what is shown. The severity of the lints is in `config.rs`.
 
 use std::collections::BTreeSet;
 
@@ -37,20 +37,35 @@ impl HintKind {
             Self::BlockEnds => "blockEnds",
         }
     }
+
+    const fn is_enabled_by_default(self) -> bool {
+        !matches!(self, Self::Constants)
+    }
 }
 
 /// Which inlay hints are shown
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HintSettings {
     disabled: BTreeSet<HintKind>,
+}
+
+impl Default for HintSettings {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 impl HintSettings {
     /// `settings` is an object with a boolean for each kind
     pub fn new(settings: Option<&Value>) -> Self {
         let mut disabled = BTreeSet::from(HintKind::ALL);
-        disabled.retain(|kind| !is_enabled(settings, kind.name()));
+        disabled.retain(|kind| !is_enabled(settings, kind.name(), kind.is_enabled_by_default()));
         Self { disabled }
+    }
+
+    #[cfg(test)]
+    pub fn all() -> Self {
+        Self::only(&HintKind::ALL)
     }
 
     #[cfg(test)]
@@ -75,15 +90,15 @@ pub struct LensSettings {
 impl LensSettings {
     pub fn new(settings: Option<&Value>) -> Self {
         Self {
-            references: is_enabled(settings, "references"),
+            references: is_enabled(settings, "references", true),
         }
     }
 }
 
-fn is_enabled(settings: Option<&Value>, name: &str) -> bool {
+fn is_enabled(settings: Option<&Value>, name: &str, default: bool) -> bool {
     settings
         .and_then(|settings| settings.get(name)?.as_bool())
-        .unwrap_or(true)
+        .unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -93,19 +108,21 @@ mod tests {
     use super::{HintKind, HintSettings, LensSettings};
 
     #[test]
-    fn enabled_by_default() {
-        let all = HintSettings::default();
+    fn default_settings() {
+        let default = HintSettings::default();
+        assert!(!default.is_enabled(HintKind::Constants));
+        assert!(default.is_enabled(HintKind::Pins));
         for settings in [
             json!(null),
             json!([]),
             json!({"pins": 1, "nope": false}),
             json!({"pins": true}),
         ] {
-            assert_eq!(HintSettings::new(Some(&settings)), all);
+            assert_eq!(HintSettings::new(Some(&settings)), default);
             assert!(LensSettings::new(Some(&settings)).references);
         }
-        assert_eq!(HintSettings::new(None), all);
-        let settings = HintSettings::new(Some(&json!({"pins": false})));
+        let settings = HintSettings::new(Some(&json!({"constants": true, "pins": false})));
+        assert!(settings.is_enabled(HintKind::Constants));
         assert!(!settings.is_enabled(HintKind::Pins));
         assert!(settings.is_enabled(HintKind::Sliders));
     }
@@ -121,18 +138,18 @@ mod tests {
                 .any(|group| name.starts_with(&format!("jsfx-plus.{group}.")))
         });
         let mut found: Vec<_> = found
-            .map(|(name, setting)| {
-                assert_eq!(setting["default"], true, "{name}");
-                name.clone()
-            })
+            .map(|(name, setting)| (name.clone(), setting["default"].clone()))
             .collect();
-        found.sort();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
         let mut expected: Vec<_> = HintKind::ALL
             .iter()
-            .map(|kind| format!("jsfx-plus.inlayHints.{}", kind.name()))
+            .map(|kind| {
+                let name = format!("jsfx-plus.inlayHints.{}", kind.name());
+                (name, json!(kind.is_enabled_by_default()))
+            })
             .collect();
-        expected.push("jsfx-plus.codeLens.references".to_string());
-        expected.sort();
+        expected.push(("jsfx-plus.codeLens.references".to_string(), json!(true)));
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, expected);
     }
 }
