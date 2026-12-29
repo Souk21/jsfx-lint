@@ -320,21 +320,7 @@
                 "editor.colorDecoratorsActivatedOn": "click"
             },
             "editor.semanticTokenColorCustomizations": {
-                "rules": {
-                    "parameter:jsfx": {
-                        "italic": true
-                    }
-                },
-                "[Dark 2026]": {
-                    "rules": {
-                        "variable.global:jsfx": "#ff7b72"
-                    }
-                },
-                "[Light 2026]": {
-                    "rules": {
-                        "variable.global:jsfx": "#cf222e"
-                    }
-                }
+                "rules": {}
             }
         },
         "configuration": {

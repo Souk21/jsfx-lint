@@ -363,8 +363,9 @@ impl<'a> Walker<'a> {
         let is_lhs_certain = is_name && self.state.writes() == writes;
         let rhs_value = self.value_of(&rhs);
         self.read_all(&rhs);
-        for ret in &lhs.returns {
-            let lhs_value = self.value_of_return(ret);
+        let mut returns = Vec::new();
+        for ret in lhs.returns {
+            let lhs_value = self.value_of_return(&ret);
             let known = match operator.to_binary() {
                 Some(operator) => Known {
                     is_certain: is_lhs_certain && lhs_value.is_certain && rhs_value.is_certain,
@@ -379,20 +380,20 @@ impl<'a> Walker<'a> {
                         self.read(name, &ret.location);
                     }
                     self.write(name, &ret.location, known, ret.potential);
+                    returns.push(ret);
                 }
                 ReturnKind::Value(_) => {
-                    // Assigning to a value, so nothing is written.
+                    // Assigning to a value, so nothing is written, except by the other branches: `(a ? 1 : b) = 2`
                     // Note: JSFX doesn't allow `1 += 2` but allows `(1) += 2`, hence this
-                    return vec![Return {
+                    returns.push(Return {
                         kind: ReturnKind::Value(known),
                         location: root.location.clone(),
                         potential: ret.potential,
-                    }]
-                    .into();
+                    });
                 }
             }
         }
-        lhs.returns.into()
+        returns.into()
     }
 
     fn walk_loop(&mut self, count: &LocatedAst, body: &LocatedAst) {

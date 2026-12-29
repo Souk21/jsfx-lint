@@ -108,7 +108,8 @@ pub struct Fun {
     pub uuid: Uuid,
     pub scope: FunScope,
     /// A function has side effects if its body includes any write accesses,
-    /// or calls to functions with side effects
+    /// or calls to functions with side effects.
+    /// This includes writes to its locals, as they keep their values between calls.
     pub has_side_effects: bool,
     /// Builtin that should not be suggested (e.g. because it's obsolete)
     pub is_hidden: bool,

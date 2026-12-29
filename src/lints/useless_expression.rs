@@ -287,4 +287,41 @@ mod tests {
         let (_, issues) = File::lint_with_default_config(source);
         assert!(issues.has(&IssueKind::UselessExpression));
     }
+
+    /// Locals keep their values between calls
+    #[test]
+    fn modified_local() {
+        for body in [
+            "n = 1",
+            "n += 1; n",
+            "c ? n = 1; n",
+            "loop(3, n += 1); n",
+            "abs(n += 1)",
+            "(c ? n : 1) = 2; n",
+            "(c ? 1 : n) = 2; n",
+            "(c ? 1 : n) += 2; n",
+            "#s = \"a\"; strlen(#s)",
+            "strcpy(#s, \"a\"); strlen(#s)",
+        ] {
+            for call in ["foo(1)", "bar()", "1 + foo(1)"] {
+                let source = format!(
+                    "@init\nfunction foo(c) local(n, #s) ({body});\nfunction bar() (foo(1));\n{call};\n0;\n"
+                );
+                let (_, issues) = File::lint_with_default_config(&source);
+                assert!(!issues.has(&IssueKind::UselessExpression), "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_local() {
+        let source = indoc! {"
+            @init
+            function foo() local(n) (n + 1);
+            foo();
+            0;
+        "};
+        let (_, issues) = File::lint_with_default_config(source);
+        assert!(issues.has(&IssueKind::UselessExpression));
+    }
 }
