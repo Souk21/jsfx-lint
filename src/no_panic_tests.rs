@@ -116,6 +116,7 @@ fn exercise(source: &str) {
             definition::find(&document, position);
             references::find(&document, position, true);
             let _ = rename::prepare(&document, position);
+            quick_fixes::conversions(&document, &uri, Range::new(position, position));
             for new_name in ["new", "b"] {
                 let _ = rename::rename(&document, position, new_name);
             }

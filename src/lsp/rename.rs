@@ -1,4 +1,5 @@
-//! Renames a variable in the document and the other files of its program.
+//! Renames a variable or a function in the document and the other files of its program. `function.rs` is for functions, the
+//! rest is about variables.
 //!
 //! The same variable can be written in different ways: `obj.a` is also `this.a` in the methods called on `obj`, and `p.a` in
 //! the functions that have it as a `p*` parameter. These functions can also be called on other objects, whose variables must
@@ -31,6 +32,8 @@ use crate::names::{
 use crate::preprocessor::collect_preprocessor_ranges;
 use crate::rcsubstring::RcSubString;
 
+mod function;
+
 /// The number of objects can be exponential, if each method calls another one on several objects
 const MAX_VISITS: usize = 100_000;
 
@@ -38,7 +41,7 @@ const MAX_VISITS: usize = 100_000;
 /// relative to the parent. The first one is replaced by a unique one when it must not be the object of another function.
 const UNKNOWN_OBJECT: &str = "?.?.?.?.?";
 
-const ONLY_VARIABLES: &str = "Only variables can be renamed";
+const ONLY_LAST_PART: &str = "Only the last part of the name of a function can be renamed";
 
 /// Why an edit needs a confirmation
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,7 +430,7 @@ impl<'a> Start<'a> {
                 Source::Occurrence(Occurrence {
                     kind: OccurrenceKind::Call(_) | OccurrenceKind::Definition,
                     ..
-                }) if !part.eq_ignore_ascii_case("this") => ONLY_VARIABLES.to_string(),
+                }) if !part.eq_ignore_ascii_case("this") => ONLY_LAST_PART.to_string(),
                 _ => cant_rename(),
             });
         };
@@ -467,6 +470,9 @@ fn is_in_block(blocks: &[Range<usize>], position: usize) -> bool {
 
 /// Returns the range of what would be renamed, and its text. The other files of the program don't have to be known yet.
 pub fn prepare(document: &Document, position: Position) -> Result<(LspRange, String), String> {
+    if let Some(function) = function::Target::find(document, position)? {
+        return Ok(function.prepare(document));
+    }
     let codes: Vec<_> = document.all_codes().collect();
     let start = Start::find(document, &codes, position)?;
     let offset = start.source.start_in(document).unwrap_or_default();
@@ -481,6 +487,9 @@ pub fn rename(
     position: Position,
     new_name: &str,
 ) -> Result<Vec<Edit>, String> {
+    if let Some(function) = function::Target::find(document, position)? {
+        return function.rename(document, new_name.trim());
+    }
     let codes: Vec<_> = document.all_codes().collect();
     let start = Start::find(document, &codes, position)?;
     let old_name = start.text();
@@ -540,6 +549,91 @@ fn check_name(name: &str) -> Result<(), String> {
         return Err(format!("'{name}' is reserved"));
     }
     Ok(())
+}
+
+/// How an instance variable of a function is used outside of it
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherUse {
+    /// Name of the global that is the same variable, e.g. `obj.a`
+    Global(String),
+    /// Only relative to the `this` or the parameters of other functions
+    Function,
+    /// It depends on functions that are never called
+    Possible,
+}
+
+/// Finds if `this.name` in `function`, which is in the document, is also used elsewhere. It doesn't have to exist yet.
+pub fn other_use_of_instance(
+    document: &Document,
+    function: &Function,
+    name: &str,
+    is_string: bool,
+) -> Option<OtherUse> {
+    let codes: Vec<_> = document.all_codes().collect();
+    let code = document.codes.iter().find(|code| {
+        let mut functions = code.functions.iter();
+        functions.any(|other| ptr::eq(other, function))
+    })?;
+    let written = Name {
+        text: with_hash(&format!("this.{name}"), is_string),
+        start: function.header_end,
+        is_assigned: false,
+        range: None,
+    };
+    let source = Source::Occurrence(Occurrence {
+        name: &written,
+        kind: OccurrenceKind::Variable,
+        function: Some(function),
+        code,
+    });
+    let (target, _) = target_of(&codes, &source, 1, 2)?;
+    let blocks = collect_preprocessor_ranges(document.source);
+    let mut parts = find_parts(document, &codes, &blocks, &[name]);
+    parts.retain(|part| {
+        let other = part.source.function();
+        !other.is_some_and(|other| ptr::eq(other, function))
+    });
+    if parts.is_empty() {
+        return None;
+    }
+    parts.push(Part {
+        range: split(source.text()).pop()?,
+        source,
+        is_first: false,
+        is_function: false,
+        target,
+        keys: HashSet::new(),
+        possible_keys: HashSet::new(),
+    });
+    if find_keys(&codes, &mut parts).is_err() {
+        return Some(OtherUse::Possible);
+    }
+    let variable = parts.pop()?;
+    let is_same = |part: &&Part, with_possible| {
+        let keys: HashSet<_> = variable.keys(with_possible).collect();
+        part.keys(with_possible).any(|key| keys.contains(key))
+    };
+    let same: Vec<_> = parts.iter().filter(|part| is_same(part, false)).collect();
+    let global = same.iter().find_map(|part| match &part.target {
+        Target::Path(path) if path.name.namespace == Namespace::Global => {
+            let object = part.source.text().get(..part.range.end)?;
+            // `#obj.a.b` is a string, but not `obj.a`
+            Some(if path.is_string {
+                object.to_string()
+            } else {
+                object.trim_start_matches('#').to_string()
+            })
+        }
+        _ => None,
+    });
+    if let Some(global) = global {
+        Some(OtherUse::Global(global))
+    } else if !same.is_empty() {
+        Some(OtherUse::Function)
+    } else {
+        let is_possible = parts.iter().any(|part| is_same(&part, true));
+        is_possible.then_some(OtherUse::Possible)
+    }
 }
 
 /// Finds the parts of all the names of the program that are one of `wanted`
@@ -845,9 +939,19 @@ fn check_blocks(
                     }))
         })
     };
+    let blocks = blocks.iter().filter(|block| is_in_scope(block));
+    check_generated(document, blocks, old_name)
+}
+
+/// Fails if one of the blocks seems to generate a name
+fn check_generated<'a>(
+    document: &Document,
+    blocks: impl Iterator<Item = &'a Range<usize>>,
+    old_name: &str,
+) -> Result<(), String> {
     // `%` and `\` are for formats: `a%d` is not `a`, and `\n` is not `n`
     let is_word = |char: char| char.is_ascii_alphanumeric() || matches!(char, '_' | '%' | '\\');
-    for block in blocks.iter().filter(|block| is_in_scope(block)) {
+    for block in blocks {
         let is_generated = tokenize(document.source, block.clone())
             .iter()
             .filter(|token| matches!(token.kind, TokenKind::CommentOrString { .. }))
@@ -1257,11 +1361,11 @@ mod tests {
         let new = "new";
         check_error("func|tion f() (0);", new, "no variable");
         check_error("1| + 2;", new, "no variable");
-        check_error("function f|() (0);", new, "Only variables");
-        check_error("function f() (0); f|();", new, "Only variables");
-        check_error("function f() (0); a.f|();", new, "Only variables");
-        check_error("abs|(1);", new, "Only variables");
-        check_error("whi|le(1);", new, "Only variables");
+        check_error("abs|(1);", new, "builtin function");
+        check_error("whi|le(1);", new, "can't be renamed");
+        check_error("unknown|(1);", new, "can't be renamed");
+        check_error("function |b.f() (0);", new, "Only the last part");
+        check_error("function b.f() (0); b|.f();", new, "Only the last part");
         check_error("function f() (thi|s.a);", new, "can't be renamed");
         check_error("function f() (thi|s.a());", new, "can't be renamed");
         check_error("srate|;", new, "builtin");
@@ -1313,6 +1417,123 @@ mod tests {
             assert!(rename_in(&format!("@init\n{code}"), "b").is_ok(), "{code}");
         }
         assert!(rename_in("@init\no.a|;", "srate").is_ok());
+    }
+
+    #[test]
+    fn functions() {
+        let definition = "function set(x) (this.a = x);";
+        let renamed = "function new(x) (this.a = x);";
+        for (code, expected) in [
+            ("o.set(1); O.p.SET(2); o.a;", "o.new(1); O.p.new(2); o.a;"),
+            (
+                "function f(p*) (p.set(1); this.set(2));",
+                "function f(p*) (p.new(1); this.new(2));",
+            ),
+            // Another function, or another number of parameters
+            (
+                "function b.set(x) (x); b.set(1); c.set(1);",
+                "function b.set(x) (x); b.set(1); c.new(1);",
+            ),
+            (
+                "function set(x, y) (x); o.set(1, 2); o.set(1);",
+                "function set(x, y) (x); o.set(1, 2); o.new(1);",
+            ),
+            // Shadowed
+            (
+                "o.set(1); function set(x) (x); o.set(1);",
+                "o.new(1); function set(x) (x); o.set(1);",
+            ),
+            // They need to be in `global()`
+            (
+                "function f() global(o.set, p*, set) (o.set(1); p.set(1));",
+                "function f() global(o.new, p*, set) (o.new(1); p.new(1));",
+            ),
+        ] {
+            let expected = format!("{renamed} {expected}");
+            check(
+                &format!("{} {code}", definition.replace("set", "s|et")),
+                &expected,
+            );
+        }
+        // From a call
+        check(
+            "function a.set() (0); a.s|et();\n@gfx\na.set();",
+            "function a.new() (0); a.new();\n@gfx\na.new();",
+        );
+        // The variables are not the ones of the object
+        check(
+            "function set() (0); set|(); set; set.a;",
+            "function new() (0); new(); set; set.a;",
+        );
+        assert_eq!(
+            rename_in("@init\nfunction set|() (0); SET();", "Set").unwrap(),
+            "@init\nfunction Set() (0); Set();"
+        );
+        // Can't be parsed
+        check(
+            "function set|() (0); ((set();",
+            "function new() (0); ((new();",
+        );
+    }
+
+    #[test]
+    fn function_conflicts() {
+        check_error("function a|() (0);", "abs", "builtin");
+        check_error("function a|() (0);", "while", "reserved");
+        check_error("function a|() (0);", "b.c", "not a valid name");
+        check_error(
+            "function a|() (0); function b(x) (x);",
+            "b",
+            "already a function",
+        );
+        check_error(
+            "function b() (0); function a|(x, y) (x); b(1, 2);",
+            "b",
+            "another function",
+        );
+        check_error(
+            "function a|(x) (x); function o.b(x) (x); o.a(1);",
+            "b",
+            "another function",
+        );
+        // The number of parameters is different
+        assert!(
+            rename_in(
+                "@init\nfunction a|() (0); function b(x, y) (x); b(1, 2);",
+                "b"
+            )
+            .is_ok()
+        );
+        assert!(rename_in("@gfx\nfunction a|() (0);\n@block\nfunction b() (0);", "b").is_ok());
+        // The object of `a()` is `a`
+        let code = "function a|() (this.x); a();";
+        assert!(rename_in(&format!("@init\n{code}"), "b").is_ok());
+        check_error(
+            &format!("{code} a.x;"),
+            "b",
+            "'a' is also used as an object",
+        );
+        check_error(
+            &format!("{code} b.x;"),
+            "b",
+            "'b' is also used as an object",
+        );
+        check_error(
+            "function a|() (0); function f() instance(b) (a() + b);",
+            "b",
+            "another object",
+        );
+        check_error(
+            "function a|() (0); function f() global(o.a) (o.a() + o.a);",
+            "b",
+            "global()",
+        );
+        check_error(
+            "function a|() (0); <? printf(\"a();\"); ?>",
+            "b",
+            "at line 2",
+        );
+        check_error("<? function a|() (0); ?>", "b", "blocks");
     }
 
     #[test]

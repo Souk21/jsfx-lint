@@ -259,18 +259,25 @@ impl<'a> Document<'a> {
     /// Whether a name is a builtin, a slider, or a global variable or object that is used elsewhere. The functions that can't
     /// access it because of their `global()` don't count.
     pub fn is_known_global(&self, name: &str) -> bool {
-        if !matches!(self.resolve_variable(name, None), Some(Symbol::Global(_))) {
-            return true;
-        }
-        self.occurrences().any(|occurrence| {
+        !self.is_plain_global(name) || self.uses_of_global(name).next().is_some()
+    }
+
+    /// Whether a name would be a global that is not a builtin or a slider
+    pub fn is_plain_global(&self, name: &str) -> bool {
+        matches!(self.resolve_variable(name, None), Some(Symbol::Global(_)))
+    }
+
+    /// Finds the uses of a global variable or object, except by the functions that can't access it
+    pub fn uses_of_global<'b>(&'b self, name: &str) -> impl Iterator<Item = Occurrence<'b>> {
+        self.occurrences().filter(move |occurrence| {
             let symbol = match occurrence.kind {
-                OccurrenceKind::Call(_) => self.resolve_object(&occurrence),
+                OccurrenceKind::Call(_) => self.resolve_object(occurrence),
                 OccurrenceKind::Definition => None,
-                OccurrenceKind::Listed(_) => self.resolve(&occurrence),
+                OccurrenceKind::Listed(_) => self.resolve(occurrence),
                 OccurrenceKind::Variable => {
                     let function = occurrence.code.function_containing(occurrence.name.start);
                     is_accessible(&occurrence.name.text, function)
-                        .then(|| self.resolve(&occurrence))
+                        .then(|| self.resolve(occurrence))
                         .flatten()
                 }
             };
@@ -377,8 +384,18 @@ impl<'a> Document<'a> {
             }
             OccurrenceKind::Listed(_) => self.resolve_variable(&name.text, None),
             OccurrenceKind::Variable => self.resolve_variable(&name.text, function),
-            OccurrenceKind::Call(call) => self.find_function(call, code, function),
+            OccurrenceKind::Call(call) => self.find_function(call, code, function, None),
         }
+    }
+
+    /// Finds what `call` would refer to in place of `occurrence`, if a function was renamed
+    pub fn resolve_renamed(
+        &self,
+        occurrence: &Occurrence,
+        call: &Call,
+        renamed: &Renamed,
+    ) -> Option<Symbol<'_>> {
+        self.find_function(call, occurrence.code, occurrence.function, Some(renamed))
     }
 
     /// Finds the variable on which a method is called, e.g. `foo` in `foo.bar()`
@@ -432,9 +449,10 @@ impl<'a> Document<'a> {
     /// `caller` is the function that contains the call
     fn find_function<'b>(
         &'b self,
-        call: &'b Call,
+        call: &Call,
         code: &Code,
         caller: Option<&Function>,
+        renamed: Option<&Renamed>,
     ) -> Option<Symbol<'b>> {
         let called = call.name.text.as_str();
         if loop_keyword(called).is_some() {
@@ -451,7 +469,7 @@ impl<'a> Document<'a> {
                 .find(|fun| any_count || match_arg_count(call.param_count, &fun.args))
                 .map(|fun| Symbol::BuiltinFunction(&fun.name))
         };
-        let with_wrong_count = match find_callable(&codes, call, code, caller) {
+        let with_wrong_count = match find_callable_renamed(&codes, call, code, caller, renamed) {
             FoundFunction::Exact(found) => return Some(to_symbol(found)),
             FoundFunction::WrongParamCount(found) => Some(found),
             FoundFunction::None => None,
@@ -462,7 +480,7 @@ impl<'a> Document<'a> {
             .or_else(|| {
                 // It can't be called from here, which is an error, but it's still useful to find it
                 let codes = self.codes.iter().chain(self.linked.codes());
-                match search(call, caller, codes.flat_map(functions_of)) {
+                match search(call, caller, codes.flat_map(functions_of), renamed) {
                     FoundFunction::Exact(found) | FoundFunction::WrongParamCount(found) => {
                         Some(to_symbol(found))
                     }
@@ -470,6 +488,12 @@ impl<'a> Document<'a> {
                 }
             })
     }
+}
+
+/// Function that is searched with another name than its own
+pub struct Renamed<'a> {
+    pub function: &'a Function,
+    pub name: &'a str,
 }
 
 /// Function of the effect, and the code that contains it
@@ -485,14 +509,17 @@ fn search<'a>(
     call: &Call,
     caller: Option<&Function>,
     candidates: impl Iterator<Item = Candidate<'a>>,
+    renamed: Option<&Renamed>,
 ) -> FoundFunction<Candidate<'a>> {
     let target = resolve_call(&RcSubString::from_str(&call.name.text), caller).name;
     let functions = candidates.map(|candidate| {
         let (_, name, function) = candidate;
+        let renamed = renamed.filter(|renamed| std::ptr::eq(renamed.function, function));
+        let name = renamed.map_or(name.text.as_str(), |renamed| renamed.name);
         let params = |list: &&List| list.kind == ListKind::Params;
         let list = function.lists.iter().find(params);
         let count = list.map_or(0, |list| list.names.len());
-        (name.text.as_str(), count, candidate)
+        (name, count, candidate)
     });
     FunctionSearch::new(&target, call.param_count).find(functions)
 }
@@ -504,6 +531,16 @@ pub fn find_callable<'a>(
     call: &Call,
     code: &Code,
     caller: Option<&Function>,
+) -> FoundFunction<Candidate<'a>> {
+    find_callable_renamed(codes, call, code, caller, None)
+}
+
+fn find_callable_renamed<'a>(
+    codes: &[&'a Code],
+    call: &Call,
+    code: &Code,
+    caller: Option<&Function>,
+    renamed: Option<&Renamed>,
 ) -> FoundFunction<Candidate<'a>> {
     // Functions can only call the ones that are defined before them, in the same section or in @init
     let Some(code_idx) = codes.iter().position(|other| std::ptr::eq(*other, code)) else {
@@ -528,7 +565,7 @@ pub fn find_callable<'a>(
         .rev()
         .filter(|other| is_init(other) && !is_init(code))
         .flat_map(|other| functions_of(other));
-    search(call, caller, same_section.chain(init))
+    search(call, caller, same_section.chain(init), renamed)
 }
 
 fn occurrences_in(code: &Code) -> impl Iterator<Item = Occurrence<'_>> {

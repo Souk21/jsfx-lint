@@ -1,11 +1,14 @@
 //! Fixes for the issues that the editor shows. They are found from the tokens, so issues that don't match the code anymore
 //! are ignored. So are definitions that are not well formed, instead of guessing where to add or remove a name.
+//!
+//! `convert.rs` also suggests changes that are not related to an issue.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
 use lsp_types::{
-    CodeAction, CodeActionKind, Diagnostic, NumberOrString, TextEdit, Url, WorkspaceEdit,
+    CodeAction, CodeActionKind, Diagnostic, NumberOrString, Range as LspRange, TextEdit, Url,
+    WorkspaceEdit,
 };
 
 use super::code::{Function, ListKind, Name, TokenKind, find_position, tokenize};
@@ -13,6 +16,8 @@ use super::symbol::{Document, OccurrenceKind};
 use crate::names::{Resolution, is_in_global_modifier, is_same_or_child, resolve_variable};
 use crate::rcsubstring::RcSubString;
 use crate::{IssueKind, string_to_issue_kind};
+
+mod convert;
 
 /// Range to replace in the source, and its new text
 type Edit = (Range<usize>, String);
@@ -42,11 +47,7 @@ pub fn find(document: &Document, uri: &Url, diagnostics: &[Diagnostic]) -> Vec<C
     for diagnostic in strings.chain(others) {
         let fixes = fixes_for(document, diagnostic).unwrap_or_default();
         for (idx, Fix { title, edits }) in fixes.into_iter().enumerate() {
-            let edits = edits
-                .into_iter()
-                .map(|(range, new_text)| TextEdit::new(document.to_range(range), new_text))
-                .collect();
-            let edit = Some(WorkspaceEdit::new(HashMap::from([(uri.clone(), edits)])));
+            let edit = Some(to_workspace_edit(document, uri, edits));
             // The same variable can be reported several times in the selection
             let same = actions.iter_mut().find(|other| other.edit == edit);
             match same.and_then(|same| same.diagnostics.as_mut()) {
@@ -63,6 +64,31 @@ pub fn find(document: &Document, uri: &Url, diagnostics: &[Diagnostic]) -> Vec<C
         }
     }
     actions
+}
+
+/// Suggests to make the variable at the cursor local, instance or global. `range` is the selection.
+pub fn conversions(document: &Document, uri: &Url, range: LspRange) -> Vec<CodeAction> {
+    let position = |position| Some(find_position(document.source, position)?.1);
+    let (Some(start), Some(end)) = (position(range.start), position(range.end)) else {
+        return Vec::new();
+    };
+    convert::find(document, &(start..end))
+        .into_iter()
+        .map(|Fix { title, edits }| CodeAction {
+            title,
+            kind: Some(CodeActionKind::REFACTOR_REWRITE),
+            edit: Some(to_workspace_edit(document, uri, edits)),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn to_workspace_edit(document: &Document, uri: &Url, edits: Vec<Edit>) -> WorkspaceEdit {
+    let edits = edits
+        .into_iter()
+        .map(|(range, new_text)| TextEdit::new(document.to_range(range), new_text))
+        .collect();
+    WorkspaceEdit::new(HashMap::from([(uri.clone(), edits)]))
 }
 
 fn has_kind(diagnostic: &Diagnostic, kind: &IssueKind) -> bool {
@@ -651,7 +677,7 @@ mod tests {
     use crate::lsp::worker::diagnostics_in;
     use crate::{File, IssueKind};
 
-    fn apply(source: &str, action: CodeAction, uri: &Url) -> String {
+    pub fn apply(source: &str, action: CodeAction, uri: &Url) -> String {
         let to_index = |position| super::find_position(source, position).unwrap().1;
         let edits = action.edit.unwrap().changes.unwrap().remove(uri).unwrap();
         let mut edits: Vec<_> = edits

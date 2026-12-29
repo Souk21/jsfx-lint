@@ -1,5 +1,5 @@
 //! Language server, over stdin and stdout. It publishes diagnostics, completes code, describes, finds and highlights symbols,
-//! describes the parameters of the call being typed, shows the value of constant variables, shows and edits colors, renames variables, and fixes issues. Hover
+//! describes the parameters of the call being typed, shows the value of constant variables, shows and edits colors, renames variables and functions, and fixes issues. Hover
 //! can also show the values of the effects that are running in REAPER, and a request recompiles them.
 //!
 //! The main thread receives messages, and forwards document changes to a worker thread, which does the linting.
@@ -150,7 +150,10 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
         }),
         code_action_provider: Some(
             CodeActionOptions {
-                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                code_action_kinds: Some(vec![
+                    CodeActionKind::QUICKFIX,
+                    CodeActionKind::REFACTOR_REWRITE,
+                ]),
                 ..Default::default()
             }
             .into(),
@@ -342,7 +345,7 @@ fn handle_messages(
                     }
                     Rename::METHOD => try_respond::<Rename>(request, |params| {
                         let can_confirm = settings.can_confirm_edits;
-                        rename_variable(&params, builtins, &documents, programs, can_confirm)
+                        rename_symbol(&params, builtins, &documents, programs, can_confirm)
                             .map(Some)
                     }),
                     CodeActionRequest::METHOD => respond::<CodeActionRequest>(request, |params| {
@@ -684,7 +687,7 @@ fn prepare_rename(
 /// Changes the document and the other files of its program, even if they are not open. Effects that are not open are not
 /// searched, so the ones that import the same files are not changed. If the client can't ask for a confirmation, only what
 /// is certain is changed.
-fn rename_variable(
+fn rename_symbol(
     params: &RenameParams,
     builtins: &Builtins,
     documents: &HashMap<Url, String>,
@@ -834,20 +837,39 @@ fn find_quick_fixes(
     documents: &HashMap<Url, String>,
     programs: &LintedPrograms,
 ) -> Vec<CodeAction> {
-    let is_wanted = params.context.only.as_ref().is_none_or(|kinds| {
-        // An empty kind includes all of them
-        kinds
-            .iter()
-            .any(|kind| *kind == CodeActionKind::QUICKFIX || *kind == CodeActionKind::EMPTY)
-    });
+    let is_wanted = |wanted: &CodeActionKind| {
+        params.context.only.as_ref().is_none_or(|kinds| {
+            // An empty kind includes all of them, and `refactor` includes `refactor.rewrite`
+            kinds.iter().any(|kind| {
+                *kind == CodeActionKind::EMPTY
+                    || wanted
+                        .as_str()
+                        .strip_prefix(kind.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        })
+    };
+    let has_fixes = is_wanted(&CodeActionKind::QUICKFIX);
+    let has_conversions = is_wanted(&CodeActionKind::REFACTOR_REWRITE);
     let uri = &params.text_document.uri;
-    let Some(text) = documents.get(uri).filter(|_| is_wanted) else {
+    let Some(text) = documents.get(uri).filter(|_| has_fixes || has_conversions) else {
         return Vec::new();
     };
     let context = first_context_of(uri, programs);
     let linked = context.linked();
     let document = Document::new(text, &linked, builtins);
-    quick_fixes::find(&document, uri, &params.context.diagnostics)
+    let mut actions = Vec::new();
+    if has_fixes {
+        actions.extend(quick_fixes::find(
+            &document,
+            uri,
+            &params.context.diagnostics,
+        ));
+    }
+    if has_conversions {
+        actions.extend(quick_fixes::conversions(&document, uri, params.range));
+    }
+    actions
 }
 
 fn find_lenses(

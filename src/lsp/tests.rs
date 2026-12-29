@@ -664,8 +664,8 @@ fn rename() {
     let prepared = request("textDocument/prepareRename", &uri, 4, 5).unwrap();
     let range = Range::new(Position::new(4, 4), Position::new(4, 5));
     assert_eq!(prepared, json!({"range": range, "placeholder": "a"}));
-    let error = request("textDocument/prepareRename", &uri, 3, 5).unwrap_err();
-    assert_eq!(error.message, "Only variables can be renamed");
+    let function = [edit(&uri, 3, 4, "new"), edit(&import, 2, 9, "new")];
+    assert_eq!(rename(&uri, 3, 5), function);
 
     // The import is only on disk
     let member = [edit(&uri, 4, 4, "new"), edit(&import, 2, 21, "new")];
@@ -684,6 +684,7 @@ fn rename() {
     client.diagnostics(&import, 1);
     assert_eq!(rename(&import, 2, 21), member);
     assert_eq!(rename(&import, 3, 11), global);
+    assert_eq!(rename(&import, 2, 10), function);
     client.shutdown();
 }
 
@@ -1485,6 +1486,36 @@ fn quick_fixes() {
     );
     assert_eq!(fixes(json!(["quickfix"])), found);
     assert_eq!(fixes(json!(["source.organizeImports"])), json!([]));
+    client.shutdown();
+}
+
+#[test]
+fn convert_variable() {
+    let client = Client::new();
+    let uri = client.uri("a.jsfx");
+    client.open(&uri, "desc:a\n@init\nfunction f() (foo = 1);\n");
+    let actions = |only: Value| {
+        let position = Position::new(2, 15);
+        let actions = client.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": uri},
+                "range": Range::new(position, position),
+                "context": {"diagnostics": [], "only": only},
+            }),
+        );
+        actions.as_array().unwrap().clone()
+    };
+    let found = actions(Value::Null);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0]["title"], "Make 'foo' local");
+    let end = Position::new(2, 12);
+    assert_eq!(
+        found[0]["edit"]["changes"][uri.as_str()],
+        json!([{"range": Range::new(end, end), "newText": " local(foo)"}])
+    );
+    assert_eq!(actions(json!(["refactor"])), found);
+    assert!(actions(json!(["quickfix"])).is_empty());
     client.shutdown();
 }
 
