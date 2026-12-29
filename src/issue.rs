@@ -15,6 +15,8 @@ pub struct Issue {
     /// Other places with the same issue. Editors highlight them, but they are not reported as issues.
     pub other_locations: Vec<Location>,
     pub text: String,
+    /// What the code at `location` should probably be. Editors suggest it as a quick fix.
+    pub replacement: Option<String>,
     pub kind: IssueKind,
     pub severity: Severity,
 }
@@ -75,6 +77,21 @@ impl IssueTracker {
         self.add_with_others(issue_kind, location, Vec::new(), text);
     }
 
+    /// Same as `add`, when it's known what the code at `location` should be
+    pub fn add_with_replacement<'a>(
+        &mut self,
+        issue_kind: IssueKind,
+        location: impl Into<Option<&'a Location>>,
+        replacement: Option<String>,
+        text: String,
+    ) {
+        let count = self.issues.len();
+        self.add(issue_kind, location, text);
+        if let Some(added) = self.issues.get_mut(count) {
+            added.replacement = replacement;
+        }
+    }
+
     /// Same as `add`, for an issue that is also in `other_locations`, but must only be reported once
     pub fn add_with_others<'a>(
         &mut self,
@@ -96,6 +113,7 @@ impl IssueTracker {
             other_locations,
             severity,
             text,
+            replacement: None,
             kind: issue_kind,
         });
     }
@@ -127,6 +145,7 @@ pub fn write_report(issues: &[Issue], writer: &mut impl Write) -> std::io::Resul
         kind,
         severity,
         other_locations: _,
+        replacement: _,
     } in issues
     {
         let (color_fn, severity_str): (fn(&str) -> ColoredString, _) = match severity {

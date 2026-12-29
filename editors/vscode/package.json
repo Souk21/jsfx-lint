@@ -624,6 +624,16 @@
                             "default": "warning",
                             "markdownDescription": "A `filename:` line should have an index, starting from 0 and in order, and a name. Spaces before the index are not allowed."
                         },
+                        "mixed_and_or": {
+                            "enum": [
+                                "error",
+                                "warning",
+                                "style",
+                                "silent"
+                            ],
+                            "default": "warning",
+                            "markdownDescription": "`a || b && c` without parentheses. `&&` and `||` have the same precedence, so it means `(a || b) && c`, unlike in most languages."
+                        },
                         "object_access_unused": {
                             "enum": [
                                 "error",
@@ -803,6 +813,16 @@
                             ],
                             "default": "error",
                             "markdownDescription": "`#strings` are not allowed in `local()` modifier."
+                        },
+                        "string_handle_comparison": {
+                            "enum": [
+                                "error",
+                                "warning",
+                                "style",
+                                "silent"
+                            ],
+                            "default": "warning",
+                            "markdownDescription": "`#string` compared with another string using an operator like `==`. This compares the indexes of the strings, not their text: use `strcmp()`."
                         },
                         "too_many_params": {
                             "enum": [

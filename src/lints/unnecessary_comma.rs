@@ -1,277 +1,89 @@
 use crate::ast::Ast;
-use crate::functions::ModifierKind;
 use crate::iterators::ast_walk::AstWalk;
-use crate::{
-    IssueKind, Program, issue::IssueTracker, located_ast::LocatedAst, location::Location,
-    section::Section,
-};
+use crate::{IssueKind, Program, issue::IssueTracker, located_ast::LocatedAst, location::Location};
 
+/// A comma is only needed between two names
 pub fn lint(program: &Program, issues: &mut IssueTracker) {
-    // In Fun (only if no arguments, otherwise unnecessary commas go to Fun Arg)
-    warn_unnecessary_comma_in_fun(program, issues);
-    // In Fun arguments
-    warn_unnecessary_comma_in_fun_arg(program, issues);
-    // In FnMod (only if no arguments, otherwise unnecessary commas go to FnMod Arg)
-    warn_unnecessary_comma_in_modifier(program, issues);
-    // In FnMod Args
-    warn_unnecessary_comma_in_modifier_arg(program, issues);
-}
-
-fn warn_unnecessary_comma_in_fun(program: &Program, issues: &mut IssueTracker) {
-    for Section { chunks, .. } in program.sections.values() {
-        for chunk in chunks {
-            let Some(parsed) = chunk.ast.as_ref() else {
-                // Section is not fully parsed, skip it
+    let chunks = program
+        .sections
+        .values()
+        .flat_map(|section| &section.chunks);
+    // Sections that are not fully parsed are skipped
+    for parsed in chunks.filter_map(|chunk| chunk.ast.as_ref()) {
+        for LocatedAst { ast, .. } in AstWalk::new(parsed) {
+            let Ast::Fun {
+                args,
+                commas,
+                identifier,
+                modifiers,
+                ..
+            } = ast
+            else {
                 continue;
             };
-            for LocatedAst { ast, .. } in AstWalk::new(parsed) {
-                let Ast::Fun { commas, .. } = ast else {
+            let Some(fun_name) = identifier.ast.identifier() else {
+                unexpected!("Expected an identifier, got {}", identifier.ast);
+                continue;
+            };
+            let list = format!("{fun_name}()");
+            warn_commas_in_list(args.as_deref(), commas.as_deref(), &list, issues);
+            for modifier in modifiers.iter().flatten() {
+                let Ast::FunMod { args, commas, kind } = &modifier.ast else {
                     continue;
                 };
-                let Some(commas) = commas.as_ref() else {
-                    continue;
-                };
-                let Ast::Unnecessary { lex } = &commas.ast else {
-                    unexpected!("Expected Ast::Unnecessary, got {}", commas.ast);
-                    continue;
-                };
-                issues.add(
-                    IssueKind::UnnecessaryComma,
-                    &commas.location,
-                    format!("Unnecessary '{lex}'"),
-                );
+                let list = format!("{fun_name}() {kind}()");
+                warn_commas_in_list(args.as_deref(), commas.as_deref(), &list, issues);
             }
         }
     }
 }
 
-fn warn_unnecessary_comma_in_fun_arg(program: &Program, issues: &mut IssueTracker) {
-    for Section { chunks, .. } in program.sections.values() {
-        for chunk in chunks {
-            let Some(parsed) = chunk.ast.as_ref() else {
-                // Section is not fully parsed, skip it
-                continue;
-            };
-            for LocatedAst { ast, .. } in AstWalk::new(parsed) {
-                let Ast::Fun {
-                    args: Some(args),
-                    identifier,
-                    ..
-                } = ast
-                else {
-                    continue;
-                };
-                let Some(fun_name) = identifier.ast.identifier() else {
-                    unexpected!("Expected an identifier, got {}", identifier.ast);
-                    continue;
-                };
-                for arg in args {
-                    let Ast::Arg {
-                        leading_commas,
-                        trailing_comma,
-                        ..
-                    } = &arg.ast
-                    else {
-                        continue;
-                    };
-                    warn_commas_in_arg(leading_commas, issues, fun_name, trailing_comma);
-                }
-            }
-        }
-    }
-}
-
-fn warn_unnecessary_comma_in_modifier(program: &Program, issues: &mut IssueTracker) {
-    for Section { chunks, .. } in program.sections.values() {
-        for chunk in chunks {
-            let Some(parsed) = chunk.ast.as_ref() else {
-                // Section is not fully parsed, skip it
-                continue;
-            };
-            for LocatedAst { ast, .. } in AstWalk::new(parsed) {
-                let Ast::Fun {
-                    modifiers: Some(modifiers),
-                    identifier,
-                    ..
-                } = ast
-                else {
-                    continue;
-                };
-                let Some(fun_name) = identifier.ast.identifier() else {
-                    unexpected!("Expected an identifier, got {}", identifier.ast);
-                    continue;
-                };
-                for modifier in modifiers {
-                    let Ast::FunMod {
-                        commas: Some(commas),
-                        kind: mod_type,
-                        ..
-                    } = &modifier.ast
-                    else {
-                        continue;
-                    };
-                    issues.add(
-                        IssueKind::UnnecessaryComma,
-                        &commas.location,
-                        format!("Unnecessary commas in {fun_name}() {mod_type}() arg list"),
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn warn_unnecessary_comma_in_modifier_arg(program: &Program, issues: &mut IssueTracker) {
-    for Section { chunks, .. } in program.sections.values() {
-        for chunk in chunks {
-            let Some(parsed) = chunk.ast.as_ref() else {
-                // Section is not fully parsed, skip it
-                continue;
-            };
-            for LocatedAst { ast, .. } in AstWalk::new(parsed) {
-                let Ast::Fun {
-                    modifiers: Some(modifiers),
-                    identifier,
-                    ..
-                } = ast
-                else {
-                    continue;
-                };
-                for modifier in modifiers {
-                    let Ast::FunMod {
-                        args: Some(args),
-                        kind: mod_type,
-                        ..
-                    } = &modifier.ast
-                    else {
-                        continue;
-                    };
-                    let Some(fun_name) = identifier.ast.identifier() else {
-                        unexpected!("Expected an identifier, got {}", identifier.ast);
-                        continue;
-                    };
-                    for arg in args {
-                        let Ast::Arg {
-                            leading_commas: comma_count,
-                            trailing_comma,
-                            ..
-                        } = &arg.ast
-                        else {
-                            continue;
-                        };
-                        warn_commas_mod_args(
-                            comma_count,
-                            issues,
-                            fun_name,
-                            mod_type,
-                            trailing_comma,
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn warn_commas_mod_args(
-    leading_commas: &Option<(usize, Location)>,
+/// `only_commas` are the commas of a list without names
+fn warn_commas_in_list(
+    args: Option<&[LocatedAst]>,
+    only_commas: Option<&LocatedAst>,
+    list: &str,
     issues: &mut IssueTracker,
-    fn_name: &str,
-    mod_kind: &ModifierKind,
-    trailing_comma: &Option<(usize, Location)>,
 ) {
-    if let Some(leading_commas) = leading_commas
-        && leading_commas.0 > 1
-    {
-        let location = &leading_commas.1;
-        let new_location = Location {
-            line_col: crate::location::LineCol {
-                start_line: location.line_col.start_line,
-                end_line: location.line_col.end_line,
-                start_column: location.line_col.start_column + 1,
-                end_column: location.line_col.end_column,
-            },
-            file: location.file.clone(),
-            section: location.section,
+    if let Some(commas) = only_commas {
+        let Ast::Unnecessary { lex } = &commas.ast else {
+            unexpected!("Expected Ast::Unnecessary, got {}", commas.ast);
+            return;
         };
-        let s = if leading_commas.0 > 3 { "s" } else { "" };
-        issues.add(
-            IssueKind::UnnecessaryComma,
-            &new_location,
-            format!("Unnecessary comma{s} in {fn_name}() {mod_kind}() arg list"),
-        );
+        warn(lex.len(), &commas.location, "in", list, issues);
     }
-    if let Some(trailing_comma) = trailing_comma
-        && trailing_comma.0 > 1
-    {
-        let location = &trailing_comma.1;
-        let new_location = Location {
-            line_col: crate::location::LineCol {
-                start_line: location.line_col.start_line,
-                end_line: location.line_col.end_line,
-                start_column: location.line_col.start_column + 1,
-                end_column: location.line_col.end_column,
-            },
-            file: location.file.clone(),
-            section: location.section,
+    for (i, arg) in args.unwrap_or_default().iter().enumerate() {
+        let Ast::Arg {
+            leading_commas,
+            trailing_comma,
+            ..
+        } = &arg.ast
+        else {
+            continue;
         };
-        let s = if trailing_comma.0 > 3 { "s" } else { "" };
-        issues.add(
-            IssueKind::UnnecessaryComma,
-            &new_location,
-            format!("Unnecessary comma{s} at the end of {fn_name}() {mod_kind}() arg list"),
-        );
+        if let Some((count, location)) = leading_commas {
+            if i == 0 {
+                warn(*count, location, "at the start of", list, issues);
+            } else if *count > 1 {
+                // The first one separates the names
+                let mut location = location.clone();
+                location.line_col.start_column += 1;
+                warn(count - 1, &location, "in", list, issues);
+            }
+        }
+        if let Some((count, location)) = trailing_comma {
+            warn(*count, location, "at the end of", list, issues);
+        }
     }
 }
 
-fn warn_commas_in_arg(
-    leading_commas: &Option<(usize, Location)>,
-    issues: &mut IssueTracker,
-    fn_name: &str,
-    trailing_comma: &Option<(usize, Location)>,
-) {
-    if let Some(leading_commas) = leading_commas
-        && leading_commas.0 > 1
-    {
-        let location = &leading_commas.1;
-        let new_location = Location {
-            line_col: crate::location::LineCol {
-                start_line: location.line_col.start_line,
-                end_line: location.line_col.end_line,
-                start_column: location.line_col.start_column + 1,
-                end_column: location.line_col.end_column,
-            },
-            file: location.file.clone(),
-            section: location.section,
-        };
-        let s = if leading_commas.0 > 3 { "s" } else { "" };
-        issues.add(
-            IssueKind::UnnecessaryComma,
-            &new_location,
-            format!("Unnecessary comma{s} in {fn_name}() arg list"),
-        );
-    }
-    if let Some(trailing_comma) = trailing_comma
-        && trailing_comma.0 > 1
-    {
-        let location = &trailing_comma.1;
-        let new_location = Location {
-            line_col: crate::location::LineCol {
-                start_line: location.line_col.start_line,
-                end_line: location.line_col.end_line,
-                start_column: location.line_col.start_column + 1,
-                end_column: location.line_col.end_column,
-            },
-            file: location.file.clone(),
-            section: location.section,
-        };
-        let s = if trailing_comma.0 > 3 { "s" } else { "" };
-        issues.add(
-            IssueKind::UnnecessaryComma,
-            &new_location,
-            format!("Unnecessary comma{s} at the end of {fn_name}() arg list"),
-        );
-    }
+fn warn(count: usize, location: &Location, place: &str, list: &str, issues: &mut IssueTracker) {
+    let s = if count > 1 { "s" } else { "" };
+    issues.add(
+        IssueKind::UnnecessaryComma,
+        location,
+        format!("Unnecessary comma{s} {place} {list} arg list"),
+    );
 }
 
 #[cfg(test)]
@@ -335,5 +147,33 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(issues.has(&IssueKind::UnnecessaryComma));
+    }
+
+    #[test]
+    fn only_needed_between_names() {
+        for (list, expected) in [
+            ("a", 0),
+            ("a,b", 0),
+            ("a b", 0),
+            (",a", 1),
+            ("a,", 1),
+            (",,a", 1),
+            (",a,b,", 2),
+            (",a,,b,", 3),
+        ] {
+            for code in [
+                format!("function foo({list}) ( 0; );"),
+                format!("function foo() local({list}) ( 0; );"),
+                format!("function foo() global({list}) ( 0; );"),
+            ] {
+                let (_, issues) = File::lint_with_default_config(&format!("@init\n{code}\n"));
+                assert!(!issues.has(&IssueKind::ParseError), "{code}");
+                assert_eq!(
+                    issues.count(&IssueKind::UnnecessaryComma),
+                    expected,
+                    "{code}"
+                );
+            }
+        }
     }
 }

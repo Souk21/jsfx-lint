@@ -80,6 +80,10 @@ impl FunCall {
                 })
                 .collect();
         }
+        let suggestion = match &fun {
+            Some(_) => None,
+            None => super::similar::find(name, section, init_section, builtins),
+        };
         let prefix = fun
             .as_ref()
             .and_then(|fun| name.len().checked_sub(fun.name.len() + ".".len()))
@@ -94,6 +98,7 @@ impl FunCall {
             prefix,
             target,
             is_accessible,
+            suggestion,
             has_uncertain_params: false,
             location: id.location.clone(),
             accessed_as: name.clone(),

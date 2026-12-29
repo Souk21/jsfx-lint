@@ -23,6 +23,7 @@
   - [looks\_like\_slider\_n](#looks_like_slider_n)
   - [loop\_as\_r\_value](#loop_as_r_value)
   - [malformed\_filename](#malformed_filename)
+  - [mixed\_and\_or](#mixed_and_or)
   - [object\_access\_unused](#object_access_unused)
   - [overwriting\_arg](#overwriting_arg)
   - [param\_count](#param_count)
@@ -41,6 +42,7 @@
   - [slider\_without\_description](#slider_without_description)
   - [sprintf\_params](#sprintf_params)
   - [string\_arg\_in\_local\_mod](#string_arg_in_local_mod)
+  - [string\_handle\_comparison](#string_handle_comparison)
   - [too\_many\_params](#too_many_params)
   - [unknown\_function](#unknown_function)
   - [unknown\_option](#unknown_option)
@@ -316,6 +318,19 @@ A `filename:` line should have an index, starting from 0 and in order, and a nam
 filename:kick.wav // Should be `filename:0,kick.wav`
 ```
 
+## mixed_and_or
+
+Default severity: `warning`
+
+`a || b && c` without parentheses. `&&` and `||` have the same precedence, so it means `(a || b) && c`, unlike in most languages.
+
+```
+x = a || b && c;   // Same as (a || b) && c
+x = a || (b && c); // Same as in C
+```
+
+`a && b || c` is not reported, as it's `(a && b) || c` everywhere.
+
 ## object_access_unused
 
 Default severity: `warning`
@@ -522,6 +537,25 @@ Default severity: `error`
 
 ```
 function foo() local(#str) (0);
+```
+
+## string_handle_comparison
+
+Default severity: `warning`
+
+`#string` compared with another string using an operator like `==`. This compares the indexes of the strings, not their text: use `strcmp()`.
+
+```
+#str = "abc";
+#str == "abc" ? foo();             // Never true
+strcmp(#str, "abc") == 0 ? foo(); // Compares the text
+```
+
+Identical literals have the same index, so this is not reported:
+
+```
+state = "press";
+state == "press" ? foo();
 ```
 
 ## too_many_params

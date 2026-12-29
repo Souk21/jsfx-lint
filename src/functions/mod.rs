@@ -16,6 +16,7 @@ mod fun;
 mod fun_call;
 mod modifiers;
 pub mod params;
+mod similar;
 mod tests;
 
 #[derive(Debug)]
@@ -67,6 +68,8 @@ pub struct FunCall {
     pub namespaces: Vec<Option<RelativeName>>,
     /// `false` if the `global()` modifiers don't allow the call
     pub is_accessible: bool,
+    /// If the called function is unknown, a similar name that could be called instead
+    pub suggestion: Option<String>,
     /// The number of parameters may be wrong, because of a syntax error
     pub has_uncertain_params: bool,
 }

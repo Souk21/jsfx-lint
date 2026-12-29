@@ -10,6 +10,7 @@ pub mod incompatible_contexts;
 pub mod inconsistent_casing;
 pub mod invalid_lhs_assignment;
 pub mod loop_as_r_value;
+pub mod mixed_and_or;
 pub mod object_instance_unused;
 pub mod overwriting_arg;
 pub mod ref_arg_in_incompatible_mod;
@@ -19,6 +20,7 @@ pub mod slider_out_of_range;
 pub mod sliders;
 pub mod sprintf_args;
 pub mod string_arg_in_local_mod;
+pub mod string_handle_comparison;
 pub mod too_many_params;
 pub mod unknown_function;
 pub mod unknown_option;
@@ -54,6 +56,7 @@ pub fn get() -> Vec<Lint> {
         inconsistent_casing::lint,
         invalid_lhs_assignment::lint,
         loop_as_r_value::lint,
+        mixed_and_or::lint,
         overwriting_arg::lint,
         ref_arg_in_incompatible_mod::lint,
         object_instance_unused::lint,
@@ -63,6 +66,7 @@ pub fn get() -> Vec<Lint> {
         sliders::lint,
         sprintf_args::lint,
         string_arg_in_local_mod::lint,
+        string_handle_comparison::lint,
         too_many_params::lint,
         unknown_function::lint,
         unknown_option::lint,
