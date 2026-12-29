@@ -182,7 +182,7 @@ pub enum ListKind {
 }
 
 impl ListKind {
-    fn from_modifier(token: &Token) -> Option<Self> {
+    pub fn from_modifier(token: &Token) -> Option<Self> {
         match token.text.to_ascii_lowercase().as_str() {
             "local" | "static" => Some(Self::Local),
             "instance" => Some(Self::Instance),
@@ -415,6 +415,12 @@ impl Code {
             code.functions.push(function);
         }
         code
+    }
+
+    /// Function whose body contains a byte index
+    pub fn function_containing(&self, position: usize) -> Option<&Function> {
+        let mut functions = self.functions.iter();
+        functions.find(|function| (function.header_end..function.end).contains(&position))
     }
 
     /// Symbols of all the files of `program`, in the order in which it runs them

@@ -676,7 +676,7 @@ fn combine(reports: &[&Report]) -> Report {
     combined
 }
 
-fn diagnostics_in(file: &Rc<File>, issues: &[Issue]) -> Vec<Diagnostic> {
+pub fn diagnostics_in(file: &Rc<File>, issues: &[Issue]) -> Vec<Diagnostic> {
     let is_in_file = |location: &&Location| Rc::ptr_eq(&location.file, file);
     let mut diagnostics = Vec::new();
     for issue in issues {
@@ -707,6 +707,8 @@ fn to_diagnostic(issue: &Issue, location: &Location, severity: DiagnosticSeverit
         // What to put in the settings to change its severity
         code: Some(NumberOrString::String(issue.kind.name().to_string())),
         tags: is_unnecessary.then(|| vec![DiagnosticTag::UNNECESSARY]),
+        // The editor sends it back when it asks for quick fixes
+        data: issue.replacement.clone().map(Into::into),
         ..diagnostic(to_lsp_range(location), severity, issue.text.clone())
     }
 }

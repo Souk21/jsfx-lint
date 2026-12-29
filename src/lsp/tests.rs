@@ -1320,3 +1320,70 @@ fn unsupported_messages_are_ignored() {
     client.notify("$/setTrace", json!({"value": "off"}));
     client.shutdown();
 }
+
+#[test]
+fn quick_fixes() {
+    let client = Client::new();
+    let uri = client.uri("a.jsfx");
+    client.open(
+        &uri,
+        "desc:a\n@init\nfunction f() global() (\n  foo = 1;\n  foo;\n);\nf();\n",
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    let fixes = |only: Value| {
+        let range = Range::new(Position::new(3, 2), Position::new(3, 2));
+        let context = json!({"diagnostics": diagnostics, "only": only});
+        client.request(
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": uri}, "range": range, "context": context}),
+        )
+    };
+    let found = fixes(Value::Null);
+    let titles: Vec<_> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fix| &fix["title"])
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Add 'foo' to local()",
+            "Add 'foo' to global()",
+            "Add 'foo' to instance()"
+        ]
+    );
+    let end = Position::new(2, 21);
+    assert_eq!(
+        found[0]["edit"]["changes"][uri.as_str()],
+        json!([{"range": Range::new(end, end), "newText": " local(foo)"}])
+    );
+    assert_eq!(fixes(json!(["quickfix"])), found);
+    assert_eq!(fixes(json!(["source.organizeImports"])), json!([]));
+    client.shutdown();
+}
+
+/// The editor sends back the name that the linter found
+#[test]
+fn quick_fix_for_a_typo() {
+    let client = Client::new();
+    let uri = client.uri("a.jsfx");
+    client.open(&uri, "desc:a\n@init\nx = foor(1.5);\n");
+    let diagnostics = client.diagnostics(&uri, 1);
+    let range = Range::new(Position::new(2, 4), Position::new(2, 8));
+    let fixes = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": {"uri": uri},
+            "range": range,
+            "context": {"diagnostics": diagnostics},
+        }),
+    );
+    assert_eq!(fixes.as_array().unwrap().len(), 1, "{fixes}");
+    assert_eq!(fixes[0]["title"], "Replace with 'floor'");
+    assert_eq!(
+        fixes[0]["edit"]["changes"][uri.as_str()],
+        json!([{"range": range, "newText": "floor"}])
+    );
+    client.shutdown();
+}

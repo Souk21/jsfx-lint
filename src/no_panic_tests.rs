@@ -10,11 +10,12 @@ use crate::lsp::completion::Completer;
 use crate::lsp::program_symbols::Linked;
 use crate::lsp::settings::HintSettings;
 use crate::lsp::symbol::{Builtins, Document};
+use crate::lsp::worker::diagnostics_in;
 use crate::lsp::{
-    colors, definition, hover, inlay_hints, lenses, outline, references, semantic_tokens,
-    signature_help,
+    colors, definition, hover, inlay_hints, lenses, outline, quick_fixes, references,
+    semantic_tokens, signature_help,
 };
-use lsp_types::{Color, Position, Range, Url};
+use lsp_types::{Color, Diagnostic, NumberOrString, Position, Range, Url};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -83,13 +84,27 @@ fn exercise(source: &str) {
     {
         colors::document_colors(source, &hints.colors);
     }
-    let _ = write_report(&issues.into_issues(), &mut std::io::sink());
+    let issues = issues.into_issues();
+    let _ = write_report(&issues, &mut std::io::sink());
     let completer = Completer::new(true);
     let builtins = Builtins::new();
     let linked = Linked::default();
     let document = Document::new(source, &linked, &builtins);
     outline::outline(&document);
-    lenses::find(&document, &Url::parse("untitled:a").unwrap());
+    let uri = Url::parse("untitled:a").unwrap();
+    lenses::find(&document, &uri);
+    let globals = document.codes.iter().flat_map(|code| &code.globals);
+    let mut diagnostics: Vec<_> = globals
+        .map(|name| Diagnostic {
+            range: document.place_of(None, name).range,
+            code: Some(NumberOrString::String("inaccessible_global".to_string())),
+            ..Default::default()
+        })
+        .collect();
+    for file in &program.files {
+        diagnostics.extend(diagnostics_in(file, &issues));
+    }
+    quick_fixes::find(&document, &uri, &diagnostics);
     semantic_tokens::semantic_tokens(&document);
     for (line_idx, line) in source.split('\n').enumerate() {
         for column in [0, line.len() / 2, line.len()] {

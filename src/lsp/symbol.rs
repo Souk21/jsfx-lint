@@ -12,6 +12,7 @@ use super::code::{
 };
 use super::position as lsp_position;
 use super::program_symbols::Linked;
+use super::quick_fixes::is_accessible;
 use crate::functions::{Fun, match_arg_count};
 use crate::line_table::LineTable;
 use crate::names::{FoundFunction, FunctionSearch, is_same_or_child, resolve_call};
@@ -248,6 +249,28 @@ impl<'a> Document<'a> {
     pub fn is_builtin_variable(&self, name: &str) -> bool {
         let name = name.to_ascii_lowercase();
         self.builtins.variables.contains_key(&name)
+    }
+
+    /// Whether a name is a builtin, a slider, or a global variable or object that is used elsewhere. The functions that can't
+    /// access it because of their `global()` don't count.
+    pub fn is_known_global(&self, name: &str) -> bool {
+        if !matches!(self.resolve_variable(name, None), Some(Symbol::Global(_))) {
+            return true;
+        }
+        self.occurrences().any(|occurrence| {
+            let symbol = match occurrence.kind {
+                OccurrenceKind::Call(_) => self.resolve_object(&occurrence),
+                OccurrenceKind::Definition => None,
+                OccurrenceKind::Listed(_) => self.resolve(&occurrence),
+                OccurrenceKind::Variable => {
+                    let function = occurrence.code.function_containing(occurrence.name.start);
+                    is_accessible(&occurrence.name.text, function)
+                        .then(|| self.resolve(&occurrence))
+                        .flatten()
+                }
+            };
+            matches!(symbol, Some(Symbol::Global(other)) if is_same_or_child(other, name))
+        })
     }
 
     /// Symbol at the cursor, and the range of its name

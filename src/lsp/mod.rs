@@ -1,5 +1,5 @@
 //! Language server, over stdin and stdout. It publishes diagnostics, completes code, describes, finds and highlights symbols,
-//! describes the parameters of the call being typed, shows the value of constant variables, and shows and edits colors. Hover
+//! describes the parameters of the call being typed, shows the value of constant variables, shows and edits colors, and fixes issues. Hover
 //! can also show the values of the effects that are running in REAPER, and a request recompiles them.
 //!
 //! The main thread receives messages, and forwards document changes to a worker thread, which does the linting.
@@ -21,20 +21,22 @@ use lsp_types::notification::{
     DidOpenTextDocument, Notification as _,
 };
 use lsp_types::request::{
-    CodeLensRequest, CodeLensResolve, ColorPresentationRequest, Completion, DocumentColor,
-    DocumentSymbolRequest, GotoDefinition, HoverRequest, InlayHintRequest, References,
-    Request as _, ResolveCompletionItem, SemanticTokensFullRequest, SignatureHelpRequest,
+    CodeActionRequest, CodeLensRequest, CodeLensResolve, ColorPresentationRequest, Completion,
+    DocumentColor, DocumentSymbolRequest, GotoDefinition, HoverRequest, InlayHintRequest,
+    References, Request as _, ResolveCompletionItem, SemanticTokensFullRequest,
+    SignatureHelpRequest,
 };
 use lsp_types::{
-    CodeLens, CodeLensOptions, CodeLensParams, ColorPresentation, ColorPresentationParams,
-    ColorProviderCapability, CompletionItem, CompletionOptions, CompletionParams,
-    DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentColorParams, DocumentSymbol,
-    DocumentSymbolParams, GotoDefinitionParams, HoverParams, InlayHintParams, Location, OneOf,
-    Position, Range, ReferenceParams, SemanticTokens, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensParams, ServerCapabilities, SignatureHelp,
-    SignatureHelpOptions, SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams,
-    TextDocumentSyncKind, Url,
+    CodeAction, CodeActionKind, CodeActionOptions, CodeActionParams, CodeLens, CodeLensOptions,
+    CodeLensParams, ColorPresentation, ColorPresentationParams, ColorProviderCapability,
+    CompletionItem, CompletionOptions, CompletionParams, DidChangeConfigurationParams,
+    DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DocumentColorParams, DocumentSymbol, DocumentSymbolParams,
+    GotoDefinitionParams, HoverParams, InlayHintParams, Location, OneOf, Position, Range,
+    ReferenceParams, SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions,
+    SemanticTokensParams, ServerCapabilities, SignatureHelp, SignatureHelpOptions,
+    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TextDocumentSyncKind,
+    Url,
 };
 
 use crate::file::File;
@@ -65,6 +67,7 @@ mod magic_numbers;
 mod members;
 pub(crate) mod outline;
 pub(crate) mod program_symbols;
+pub(crate) mod quick_fixes;
 pub(crate) mod references;
 pub(crate) mod semantic_tokens;
 pub(crate) mod settings;
@@ -74,7 +77,7 @@ pub(crate) mod symbol;
 #[cfg(test)]
 mod tests;
 mod watcher;
-mod worker;
+pub(crate) mod worker;
 
 /// Symbols of the program of each open document (with its imports), the last time it was linted
 type LintedPrograms = Arc<Mutex<Programs>>;
@@ -134,6 +137,13 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
         code_lens_provider: Some(CodeLensOptions {
             resolve_provider: Some(true),
         }),
+        code_action_provider: Some(
+            CodeActionOptions {
+                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                ..Default::default()
+            }
+            .into(),
+        ),
         color_provider: Some(ColorProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(
             SemanticTokensOptions {
@@ -305,6 +315,10 @@ fn handle_messages(
                     }),
                     References::METHOD => respond::<References>(request, |params| {
                         Some(find_references(params, builtins, &documents, programs))
+                    }),
+                    CodeActionRequest::METHOD => respond::<CodeActionRequest>(request, |params| {
+                        let actions = find_quick_fixes(&params, builtins, &documents, programs);
+                        Some(actions.into_iter().map(Into::into).collect())
                     }),
                     CodeLensRequest::METHOD => respond::<CodeLensRequest>(request, |params| {
                         Some(if settings.lenses.references {
@@ -610,6 +624,28 @@ fn find_references(
     find_in_contexts(&uri, text, builtins, programs, |document| {
         references::find(document, position, include_declaration)
     })
+}
+
+fn find_quick_fixes(
+    params: &CodeActionParams,
+    builtins: &Builtins,
+    documents: &HashMap<Url, String>,
+    programs: &LintedPrograms,
+) -> Vec<CodeAction> {
+    let is_wanted = params.context.only.as_ref().is_none_or(|kinds| {
+        // An empty kind includes all of them
+        kinds
+            .iter()
+            .any(|kind| *kind == CodeActionKind::QUICKFIX || *kind == CodeActionKind::EMPTY)
+    });
+    let uri = &params.text_document.uri;
+    let Some(text) = documents.get(uri).filter(|_| is_wanted) else {
+        return Vec::new();
+    };
+    let context = first_context_of(uri, programs);
+    let linked = context.linked();
+    let document = Document::new(text, &linked, builtins);
+    quick_fixes::find(&document, uri, &params.context.diagnostics)
 }
 
 fn find_lenses(
