@@ -1,21 +1,51 @@
 use cmp::min;
 use std::cmp;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use uuid::Uuid;
 
 use crate::access::var_kind::VarKind;
 use crate::functions::Fun;
-use crate::variables::{MaybeBoundToSlider, is_bound_to_slider};
+use crate::variables::{MaybeBoundToSlider, Variable, is_bound_to_slider};
 use crate::{IssueKind, Program, access, issue::IssueTracker};
 
+/// Maps the origin of accesses to the global variables they access
+fn get_variables_by_origin(program: &Program) -> HashMap<Uuid, Vec<&Variable>> {
+    let mut variables_by_origin: HashMap<Uuid, Vec<&Variable>> = HashMap::new();
+    for variable in program.scope.variables.values() {
+        for access in &variable.accesses {
+            let Some(origin) = access.origin.get_uuid() else {
+                continue;
+            };
+            let variables = variables_by_origin.entry(*origin).or_default();
+            // Accesses are grouped by variable, so a duplicate can only be the last one
+            if variables
+                .last()
+                .is_none_or(|last| last.uuid != variable.uuid)
+            {
+                variables.push(variable);
+            }
+        }
+    }
+    variables_by_origin
+}
+
 pub fn lint(program: &Program, issues: &mut IssueTracker) {
+    let variables_by_origin = get_variables_by_origin(program);
+    let uses_slider_variable = program.scope.variables.values().any(|variable| {
+        matches!(
+            is_bound_to_slider(&program.metas, variable.name.as_str()),
+            MaybeBoundToSlider::Some(_)
+        )
+    });
     let mut already_checked = HashSet::new();
     let mut already_warned_variable = HashSet::new();
     for section in program.sections.values() {
         for fun_def in &section.fun_defs {
             check_fun_def(
                 program,
+                &variables_by_origin,
+                uses_slider_variable,
                 fun_def,
                 &mut already_checked,
                 &mut already_warned_variable,
@@ -27,6 +57,8 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
 
 fn check_fun_def(
     program: &Program,
+    variables_by_origin: &HashMap<Uuid, Vec<&Variable>>,
+    uses_slider_variable: bool,
     fun_def: &Rc<Fun>,
     already_checked: &mut HashSet<Uuid>,
     already_warned_variable: &mut HashSet<Uuid>,
@@ -62,18 +94,11 @@ fn check_fun_def(
         };
 
         let mut global_access_referring_to_origin = Vec::new();
-        for global_var in program.scope.variables.values() {
-            let mut is_accessed_by_origin = false;
-            // Using a loop because profiling showed that this is faster than using `any()` here.
-            for global_access in &global_var.accesses {
-                if global_access.origin.get_uuid() == Some(fun_access_origin) {
-                    is_accessed_by_origin = true;
-                    break;
-                }
-            }
-            if !is_accessed_by_origin {
-                continue;
-            }
+        for global_var in variables_by_origin
+            .get(fun_access_origin)
+            .into_iter()
+            .flatten()
+        {
             if !already_warned_variable.insert(global_var.uuid) {
                 // Already warned about this variable
                 continue 'outer;
@@ -85,19 +110,15 @@ fn check_fun_def(
                     continue;
                 }
                 global_access_referring_to_origin.push(global_access);
-                for variable in program.scope.variables.values() {
-                    if matches!(
-                        is_bound_to_slider(&program.metas, variable.name.as_str()),
-                        MaybeBoundToSlider::Some(_)
-                    ) {
-                        continue 'outer;
-                    }
-                    if variable.name.to_lower() == global_access.info.accessed_as.to_lower()
-                        && (!is_read_access && variable.is_read()
-                            || is_read_access && variable.is_written())
-                    {
-                        continue 'outer;
-                    }
+                // FIXME: should only check if the accessed variable is bound to a slider (see PLAN.md)
+                if uses_slider_variable {
+                    continue 'outer;
+                }
+                // `global_var` is the variable named `accessed_as`
+                if !is_read_access && global_var.is_read()
+                    || is_read_access && global_var.is_written()
+                {
+                    continue 'outer;
                 }
             }
         }

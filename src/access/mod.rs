@@ -5,18 +5,15 @@ use uuid::Uuid;
 use crate::functions::Depth;
 use crate::value::Value;
 use crate::{
-    access,
+    access, arithmetic,
     ast::Ast,
+    format_string::specifiers,
     functions::{Fun, FunCall, ParamKind},
     located_ast::LocatedAst,
     location::Location,
-    operators::{
-        AndOrOperator, AssignmentOperator, CmpOperator, LogicalAndOrOperator, ModShiftOperator,
-        UnaryOperator,
-    },
+    operators::{AssignmentOperator, BinaryOperator, LogicalAndOrOperator, UnaryOperator},
     rcsubstring::RcSubString,
     section::Section,
-    static_regex::static_regex,
 };
 use crate::{access::var_kind::VarKind, iterators::dots::Dots};
 
@@ -199,11 +196,13 @@ pub fn get_accesses(
         | Ast::Pow { lhs, rhs }
         | Ast::Mul { lhs, rhs }
         | Ast::ModShift { lhs, rhs, .. }
-        | Ast::LogicalAndOr { lhs, rhs, .. }
         | Ast::AndOr { lhs, rhs, .. }
         | Ast::Cmp { lhs, rhs, .. } => get_accesses_from_op(rhs, accesses, section, lhs, root),
+        Ast::LogicalAndOr { operator, lhs, rhs } => {
+            get_accesses_from_logical(operator, lhs, rhs, accesses, section, root)
+        }
         Ast::Unary { operand, operator } => {
-            get_accesses_from_unary(operand, accesses, section, operator)
+            get_accesses_from_unary(operand, accesses, section, operator, root)
         }
         Ast::Loop { count, body } => get_accesses_from_loop(count, accesses, section, body),
         Ast::While { condition, body } => {
@@ -217,7 +216,15 @@ pub fn get_accesses(
         }
         Ast::Number(num) => get_accesses_from_number(num, root),
         Ast::Program(p) => get_accesses(p, accesses, section),
-        Ast::Void | Ast::String { .. } | Ast::Fun { .. } | Ast::CharLit(_) => None,
+        Ast::String { .. } => {
+            let value = Value::String(root.ast.get_entire_string().into());
+            Some(vec![Return::value(value, root)])
+        }
+        Ast::CharLit(literal) => {
+            let value = arithmetic::parse_char_literal(literal).into();
+            Some(vec![Return::value(value, root)])
+        }
+        Ast::Void | Ast::Fun { .. } => None,
         Ast::Arg { .. } | Ast::Unnecessary { .. } | Ast::FunMod { .. } => {
             unexpected!("{root} can't be in an expression");
             None
@@ -226,14 +233,8 @@ pub fn get_accesses(
 }
 
 fn get_accesses_from_number(num: &RcSubString, root: &LocatedAst) -> Option<Vec<Return>> {
-    let parsed = num.parse::<f64>();
-    parsed.map_or(None, |parsed| {
-        Some(vec![Return {
-            kind: ReturnKind::Value(Value::Number(parsed)),
-            location: root.location.clone(),
-            potential: false,
-        }])
-    })
+    let value = arithmetic::parse_number(num)?;
+    Some(vec![Return::value(Value::Number(value), root)])
 }
 
 fn get_accesses_from_mem_access(
@@ -258,12 +259,19 @@ fn get_accesses_from_while(
     body: &Option<Box<LocatedAst>>,
 ) -> Option<Vec<Return>> {
     if let Some(condition) = condition {
-        let cond_ret = get_accesses(condition, accesses, section);
-        fun_returns_to_read_accesses(&cond_ret, accesses);
+        // It can run several times, so values from before the loop are only valid the first time.
+        // Collect its accesses separately, so that these values are not used.
+        let mut cond_accesses = Vec::new();
+        let cond_ret = get_accesses(condition, &mut cond_accesses, section);
+        fun_returns_to_read_accesses(&cond_ret, &mut cond_accesses);
+        accesses.append(&mut cond_accesses);
     }
     if let Some(body) = body {
         // "while()" used as rvalue always return 0, no need to read body's returns
+        // The body may never run
+        let start = accesses.len();
         get_accesses(body, accesses, section);
+        mark_potential_from(start, accesses);
     }
     None
 }
@@ -277,7 +285,10 @@ fn get_accesses_from_loop(
     let ret_count = get_accesses(count, accesses, section);
     fun_returns_to_read_accesses(&ret_count, accesses);
     // "loop()" used as rvalue always return 1, no need to read body's returns
+    // The body may never run
+    let start = accesses.len();
     get_accesses(body, accesses, section);
+    mark_potential_from(start, accesses);
     None
 }
 
@@ -329,9 +340,10 @@ fn get_accesses_from_builtin_fun_call(
 ) {
     // The called function is a builtin, its definition was never parsed and no scope exist for it.
     // Consider all ref args written and read.
-    for (i, arg) in called_fun.args.iter().enumerate() {
-        let Some(params) = fun_call.params.get(i) else {
-            // Not enough params
+    for (i, params) in fun_call.params.iter().enumerate() {
+        // Also finds the additional params of `...`
+        let Some(arg) = called_fun.get_arg(i) else {
+            // Too many params
             continue;
         };
         if !arg.is_ref {
@@ -369,8 +381,8 @@ fn get_accesses_from_builtin_fun_call(
         }
     }
 
-    // Try to register reads for sprintf format arg
-    get_accesses_from_sprintf(called_fun, fun_call, accesses, root);
+    // Try to register accesses in format strings
+    get_accesses_from_format(called_fun, fun_call, accesses, root);
 }
 
 /// Gets accesses from a function call, for a user-defined function (i.e. not a builtin).
@@ -974,37 +986,46 @@ fn resolve_navigation(
     }
 }
 
-fn get_accesses_from_sprintf(
+/// Accesses of the variables that are named in a format string, e.g. `%{var}d`
+fn get_accesses_from_format(
     called_fun: &Rc<Fun>,
     fun_call: &Rc<FunCall>,
     accesses: &mut Vec<Undetermined>,
     root: &LocatedAst,
 ) {
-    if called_fun.name.as_str() != "sprintf" {
-        return;
-    }
-    let Some(formats) = fun_call.params.get(1) else {
-        return;
-    };
-    // Take care of "%{var}" in sprintf format string
-    // This matches any non-empty "%{}" so there could be false positives
+    // These match any non-empty "%{}" so there could be false positives
     // But for now it's outside the scope of this project to create a precise parser for C style format strings
     // i.e. "%{hello}d" will read hello
     // but "%{hello}" will read hello when it shouldn't
-    let reg = static_regex(r"%\{([^}]+?)}");
+    let (format_index, kind) = match called_fun.name.as_str() {
+        "sprintf" => (1, Kind::Read),
+        "match" | "matchi" => (
+            0,
+            // Not all the variables are written if the string doesn't match
+            Kind::Write {
+                value: Value::Unknown,
+                potential: true,
+            },
+        ),
+        _ => return,
+    };
+    let Some(formats) = fun_call.params.get(format_index) else {
+        return;
+    };
     for format in formats {
         if let ParamKind::StringValue { value } = &format.kind {
-            for name in reg.captures_iter(value).filter_map(|cap| cap.get(1)) {
-                // Note: variables read in sprintf format string are always global (and bypass global() modifiers)
+            let names = specifiers(value).into_iter().filter_map(|s| s.variable);
+            for name in names.filter(|name| !name.is_empty()) {
+                // Note: variables named in a format string are always global (and bypass global() modifiers)
                 // Note: `this` won't resolve, but we can still access "instance" variables by calling them by their global name,
                 //        but there's no need to mark them as instance/ref because they will always point to the same "object",
                 //        and we're only interested in marking instance/ref accesses that access multiple global variables.
                 accesses.push(Undetermined {
                     origin: Origin::Global,
                     info: Info {
-                        accessed_as: RcSubString::from_str(name.as_str()),
+                        accessed_as: RcSubString::from_str(&name),
                         location: root.location.clone(),
-                        kind: access::Kind::Read,
+                        kind: kind.clone(),
                     },
                     force_global_scope: true,
                     bypass_global_modifier: true,
@@ -1065,52 +1086,45 @@ fn get_accesses_from_unary(
     accesses: &mut Vec<Undetermined>,
     section: &Section,
     operator: &UnaryOperator,
+    root: &LocatedAst,
 ) -> Option<Vec<Return>> {
     let ret = get_accesses(operand, accesses, section);
+    let value = returns_to_value(accesses, &ret);
     fun_returns_to_read_accesses(&ret, accesses);
-    if let Some(ret) = &ret {
-        let mut new_value = None;
-        let mut new_location = None;
-        let mut new_potential = None;
-        match &ret[..] {
-            [
-                Return {
-                    kind: ReturnKind::Value(Value::Number(value)),
-                    location,
-                    potential,
-                },
-            ] => {
-                new_value = Some(*value);
-                new_location = Some(location.clone());
-                new_potential = Some(*potential);
-            }
-            [
-                Return {
-                    kind: ReturnKind::Named(name),
-                    location,
-                    potential,
-                },
-            ] => {
-                if let Value::Number(value) = get_value_from_previous_accesses(name, accesses) {
-                    new_value = Some(value);
-                    new_location = Some(location.clone());
-                    new_potential = Some(*potential);
-                }
-            }
-            _ => (),
-        }
-        if let (Some(new_value), Some(new_location), Some(new_potential)) =
-            (new_value, new_location, new_potential)
-        {
-            let result = get_unary_result(operator, new_value);
-            return Some(vec![Return {
-                kind: ReturnKind::Value(result),
-                location: new_location,
-                potential: new_potential,
-            }]);
+    Some(vec![Return::value(Value::unary(operator, value), root)])
+}
+
+fn get_accesses_from_logical(
+    operator: &LogicalAndOrOperator,
+    lhs: &LocatedAst,
+    rhs: &LocatedAst,
+    accesses: &mut Vec<Undetermined>,
+    section: &Section,
+    root: &LocatedAst,
+) -> Option<Vec<Return>> {
+    let rets_lhs = get_accesses(lhs, accesses, section);
+    let val_lhs = returns_to_value(accesses, &rets_lhs);
+    fun_returns_to_read_accesses(&rets_lhs, accesses);
+
+    // `rhs` may never run, depending on `lhs`
+    let start = accesses.len();
+    let rets_rhs = get_accesses(rhs, accesses, section);
+    let val_rhs = returns_to_value(accesses, &rets_rhs);
+    fun_returns_to_read_accesses(&rets_rhs, accesses);
+    mark_potential_from(start, accesses);
+
+    let operator = BinaryOperator::LogicalAndOr(operator.clone());
+    let value = Value::binary(&operator, val_lhs, val_rhs);
+    Some(vec![Return::value(value, root)])
+}
+
+/// Marks the writes added since `start` as potential
+fn mark_potential_from(start: usize, accesses: &mut [Undetermined]) {
+    for access in accesses.iter_mut().skip(start) {
+        if let Kind::Write { potential, .. } = &mut access.info.kind {
+            *potential = true;
         }
     }
-    None
 }
 
 fn get_accesses_from_op(
@@ -1129,22 +1143,18 @@ fn get_accesses_from_op(
     fun_returns_to_read_accesses(&rets_rhs, accesses);
     fun_returns_to_read_accesses(&rets_lhs, accesses);
 
-    match (val_lhs, val_rhs) {
-        (Value::Number(a), Value::Number(b)) => Some(vec![Return {
-            kind: ReturnKind::Value(get_op_result(&root.ast, a, b)),
-            location: root.location.clone(),
-            potential: false,
-        }]),
-        _ => None,
-    }
+    let value = get_op_result(&root.ast, val_lhs, val_rhs);
+    Some(vec![Return::value(value, root)])
 }
 
 fn returns_to_value(accesses: &Vec<Undetermined>, returns: &Option<Vec<Return>>) -> Value {
     returns
         .as_ref()
         .map_or(Value::Unknown, |rets_a| match &rets_a[..] {
-            [r] => match &r.kind {
-                ReturnKind::Named(name) => get_value_from_previous_accesses(name, accesses),
+            [r] if !r.potential => match &r.kind {
+                ReturnKind::Named(name) => {
+                    get_value_from_previous_accesses(name, &r.location, accesses)
+                }
                 ReturnKind::Value(value) => value.clone(),
             },
             _ => Value::Unknown,
@@ -1160,34 +1170,18 @@ fn get_accesses_from_assignment(
     root: &LocatedAst,
 ) -> Option<Vec<Return>> {
     let ret_rhs = get_accesses(rhs, accesses, section);
-    let rhs_value = ret_rhs
-        .as_ref()
-        .map_or(Value::Unknown, |ret_b| match &ret_b[..] {
-            [x] => {
-                if x.potential {
-                    Value::Unknown
-                } else {
-                    match &x.kind {
-                        ReturnKind::Value(value) => value.clone(),
-                        ReturnKind::Named(name) => {
-                            // Try to find the value in current accesses, but no further
-                            // (There could still be concurrent writes in @gfx, but we'll ignore that for now)
-                            //IDEA don't ignore that :)
-                            get_value_from_previous_accesses(name, accesses)
-                        }
-                    }
-                }
-            }
-            _ => Value::Unknown,
-        });
+    // Try to find the value in current accesses, but no further
+    // (There could still be concurrent writes in @gfx, but we'll ignore that for now)
+    //IDEA don't ignore that :)
+    let rhs_value = returns_to_value(accesses, &ret_rhs);
     fun_returns_to_read_accesses(&ret_rhs, accesses);
     let ret_lhs = get_accesses(lhs, accesses, section)?;
     for ret in &ret_lhs {
         match &ret.kind {
             ReturnKind::Named(name) => {
                 // Assigning to a variable
-                let lhs_value = get_value_from_previous_accesses(name, accesses);
-                let value = get_assignment_value(operator, &lhs_value, &rhs_value);
+                let lhs_value = get_value_from_previous_accesses(name, &ret.location, accesses);
+                let value = get_assignment_value(operator, lhs_value, rhs_value.clone());
 
                 // Read `lhs` if operator is not "="
                 if !matches!(operator, AssignmentOperator::Assign)
@@ -1203,7 +1197,7 @@ fn get_accesses_from_assignment(
             ReturnKind::Value(value) => {
                 // Assigning to a value. Return a value but obviously don't add read/write access for lhs
                 // Note: JSFX doesn't allow `1 += 2` but allows `(1) += 2`, hence this
-                let value = get_assignment_value(operator, value, &rhs_value);
+                let value = get_assignment_value(operator, value.clone(), rhs_value);
                 return Some(vec![Return {
                     kind: ReturnKind::Value(value),
                     location: root.location.clone(),
@@ -1250,24 +1244,15 @@ fn get_accesses_from_if(
                 all_ret.push(ret.into_potential());
             }
         }
-        (Some(mut yes), Some(no)) => {
-            // yes and no returns are identical only if all are the same
-            let mut same = true;
-            let first = yes.first();
-            for ret in &yes {
-                if first.is_some_and(|first| ret.is_equivalent(first)) {
-                    same = false;
-                    break;
-                }
-            }
-            for ret in &no {
-                if first.is_some_and(|first| ret.is_equivalent(first)) {
-                    same = false;
-                    break;
-                }
-            }
-            if same {
-                all_ret.append(&mut yes);
+        (Some(yes), Some(no)) => {
+            // Names are always kept, as both can be read or written
+            let first = yes.first().cloned();
+            let is_same_value = yes.iter().chain(&no).all(|ret| {
+                matches!(ret.kind, ReturnKind::Value(_))
+                    && first.as_ref().is_some_and(|first| ret.is_equivalent(first))
+            });
+            if is_same_value {
+                all_ret.extend(first);
             } else {
                 all_ret.extend(yes.into_iter().map(Return::into_potential));
                 all_ret.extend(no.into_iter().map(Return::into_potential));
@@ -1303,110 +1288,35 @@ fn get_accesses_from_if(
     }
 }
 
-#[allow(clippy::cast_possible_truncation)]
-fn get_assignment_value(operator: &AssignmentOperator, val_lhs: &Value, val_rhs: &Value) -> Value {
-    let Value::Number(val_rhs) = val_rhs else {
-        return Value::Unknown;
+fn get_assignment_value(operator: &AssignmentOperator, lhs: Value, rhs: Value) -> Value {
+    match operator.to_binary() {
+        Some(operator) => Value::binary(&operator, lhs, rhs),
+        // `=` only needs to know `rhs`
+        None => rhs,
+    }
+}
+
+fn get_op_result(ast: &Ast, lhs: Value, rhs: Value) -> Value {
+    let operator = match ast {
+        Ast::Add { .. } => BinaryOperator::Add,
+        Ast::Sub { .. } => BinaryOperator::Sub,
+        Ast::Div { .. } => BinaryOperator::Div,
+        Ast::Mul { .. } => BinaryOperator::Mul,
+        Ast::Pow { .. } => BinaryOperator::Pow,
+        Ast::ModShift { operator, .. } => BinaryOperator::ModShift(operator.clone()),
+        Ast::AndOr { operator, .. } => BinaryOperator::AndOr(operator.clone()),
+        Ast::Cmp { operator, .. } => BinaryOperator::Cmp(operator.clone()),
+        _ => return Value::Unknown,
     };
-    // `=` only needs to know `rhs`
-    if matches!(operator, AssignmentOperator::Assign) {
-        return Value::Number(*val_rhs);
-    }
-    let Value::Number(val_lhs) = val_lhs else {
-        return Value::Unknown;
-    };
-    // Some operator convert there operands to integers
-    let left_int = val_lhs.round() as i32;
-    let right_int = val_rhs.round() as i32;
-
-    match operator {
-        AssignmentOperator::Assign => Value::Number(*val_rhs),
-        AssignmentOperator::Add => Value::Number(val_lhs + val_rhs),
-        AssignmentOperator::Sub => Value::Number(val_lhs - val_rhs),
-        AssignmentOperator::Mul => Value::Number(val_lhs * val_rhs),
-        AssignmentOperator::Div => Value::Number(val_lhs / val_rhs),
-        AssignmentOperator::Mod => get_modulo(left_int, right_int),
-        AssignmentOperator::Or => Value::Number(f64::from(left_int | right_int)),
-        AssignmentOperator::And => Value::Number(f64::from(left_int & right_int)),
-        AssignmentOperator::Xor => Value::Number(f64::from(left_int ^ right_int)),
-        AssignmentOperator::Pow => Value::Number(val_lhs.powf(*val_rhs)),
-    }
+    Value::binary(&operator, lhs, rhs)
 }
 
-/// Unknown when dividing by zero
-fn get_modulo(lhs: i32, rhs: i32) -> Value {
-    lhs.unsigned_abs()
-        .checked_rem(rhs.unsigned_abs())
-        .map_or(Value::Unknown, |rem| Value::Number(f64::from(rem)))
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn get_op_result(ast: &Ast, val_lhs: f64, val_rhs: f64) -> Value {
-    // Some operator convert there operands to integers
-    let left_int = val_lhs.round() as i32;
-    let right_int = val_rhs.round() as i32;
-    match ast {
-        Ast::Add { .. } => Value::Number(val_lhs + val_rhs),
-        Ast::Sub { .. } => Value::Number(val_lhs - val_rhs),
-        Ast::Div { .. } => Value::Number(val_lhs / val_rhs),
-        Ast::Mul { .. } => Value::Number(val_lhs * val_rhs),
-        Ast::ModShift { operator, .. } => match operator {
-            ModShiftOperator::Left => {
-                Value::Number(f64::from(left_int.wrapping_shl(right_int.cast_unsigned())))
-            }
-            ModShiftOperator::Right => {
-                Value::Number(f64::from(left_int.wrapping_shr(right_int.cast_unsigned())))
-            }
-            ModShiftOperator::Mod => get_modulo(val_lhs as i32, val_rhs as i32),
-        },
-        Ast::LogicalAndOr { operator, .. } => match operator {
-            LogicalAndOrOperator::And => Value::Number(if val_lhs != 0.0 && val_rhs != 0.0 {
-                1.0
-            } else {
-                0.0
-            }),
-            LogicalAndOrOperator::Or => Value::Number(if val_lhs != 0.0 || val_rhs != 0.0 {
-                1.0
-            } else {
-                0.0
-            }),
-        },
-        Ast::AndOr { operator, .. } => match operator {
-            AndOrOperator::And => Value::Number(f64::from(val_lhs as i32 & val_rhs as i32)),
-            AndOrOperator::Or => Value::Number(f64::from(val_lhs as i32 | val_rhs as i32)),
-            AndOrOperator::Xor => Value::Number(f64::from(val_lhs as i32 ^ val_rhs as i32)),
-        },
-        Ast::Cmp { operator, .. } => match operator {
-            CmpOperator::Eq => Value::Number(if (val_lhs - val_rhs).abs() < 0.00001 {
-                1.0
-            } else {
-                0.0
-            }),
-            CmpOperator::Ne => Value::Number(if (val_lhs - val_rhs).abs() >= 0.00001 {
-                1.0
-            } else {
-                0.0
-            }),
-            CmpOperator::Gt => Value::Number(if val_lhs > val_rhs { 1.0 } else { 0.0 }),
-            CmpOperator::Gte => Value::Number(if val_lhs >= val_rhs { 1.0 } else { 0.0 }),
-            CmpOperator::Lt => Value::Number(if val_lhs < val_rhs { 1.0 } else { 0.0 }),
-            CmpOperator::Lte => Value::Number(if val_lhs <= val_rhs { 1.0 } else { 0.0 }),
-            CmpOperator::ExactEq => Value::Number(if approx(val_lhs, val_rhs) { 1.0 } else { 0.0 }),
-            CmpOperator::ExactNe => Value::Number(if approx(val_lhs, val_rhs) { 0.0 } else { 1.0 }),
-        },
-        _ => Value::Unknown,
-    }
-}
-
-fn get_unary_result(operator: &UnaryOperator, val: f64) -> Value {
-    match operator {
-        UnaryOperator::Not => Value::Number(if val == 0.0 { 1.0 } else { 0.0 }),
-        UnaryOperator::Neg => Value::Number(-val),
-        UnaryOperator::Pos => Value::Number(val),
-    }
-}
-
-fn get_value_from_previous_accesses(name: &RcSubString, accesses: &Vec<Undetermined>) -> Value {
+/// `location` is the one of the read access
+fn get_value_from_previous_accesses(
+    name: &RcSubString,
+    location: &Location,
+    accesses: &Vec<Undetermined>,
+) -> Value {
     let mut last = None;
     for access in accesses {
         if let Undetermined {
@@ -1420,10 +1330,11 @@ fn get_value_from_previous_accesses(name: &RcSubString, accesses: &Vec<Undetermi
         } = access
             && name.to_lower() == access_name.to_lower()
         {
-            last = if *potential { None } else { Some(value) }
+            last = Some(if *potential { &Value::Unknown } else { value });
         }
     }
-    last.cloned().unwrap_or(Value::Unknown)
+    last.cloned()
+        .unwrap_or_else(|| Value::variable(name, location))
 }
 
 pub fn fun_returns_to_read_accesses(rets: &Option<Vec<Return>>, access: &mut Vec<Undetermined>) {
@@ -1434,8 +1345,4 @@ pub fn fun_returns_to_read_accesses(rets: &Option<Vec<Return>>, access: &mut Vec
             }
         }
     }
-}
-
-fn approx(a: f64, b: f64) -> bool {
-    (a - b).abs() < f64::EPSILON
 }

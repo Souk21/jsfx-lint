@@ -1,6 +1,6 @@
 // Operator classification is somewhat unconventional, but it adheres to the original grammar specification.
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum CmpOperator {
     /// Represents the `==` operator
     Eq,
@@ -20,7 +20,7 @@ pub enum CmpOperator {
     ExactNe,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ModShiftOperator {
     /// Represents the `<<` operator
     Left,
@@ -30,7 +30,7 @@ pub enum ModShiftOperator {
     Mod,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum LogicalAndOrOperator {
     /// Represents the `&&` operator
     And,
@@ -38,7 +38,7 @@ pub enum LogicalAndOrOperator {
     Or,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum AndOrOperator {
     /// Represents the `&` operator
     And,
@@ -48,7 +48,7 @@ pub enum AndOrOperator {
     Xor,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum UnaryOperator {
     /// Represents the `!` operator
     Not,
@@ -58,7 +58,7 @@ pub enum UnaryOperator {
     Pos,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum AssignmentOperator {
     /// Represents the `=` operator
     Assign,
@@ -80,4 +80,36 @@ pub enum AssignmentOperator {
     Xor,
     /// Represents the `^=` operator
     Pow,
+}
+
+/// Operators that compute a value from two others, without the ones that write to a variable
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum BinaryOperator {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Pow,
+    ModShift(ModShiftOperator),
+    AndOr(AndOrOperator),
+    Cmp(CmpOperator),
+    LogicalAndOr(LogicalAndOrOperator),
+}
+
+impl AssignmentOperator {
+    /// Returns `None` for `=`, which doesn't use the previous value
+    pub const fn to_binary(&self) -> Option<BinaryOperator> {
+        Some(match self {
+            Self::Assign => return None,
+            Self::Add => BinaryOperator::Add,
+            Self::Sub => BinaryOperator::Sub,
+            Self::Mul => BinaryOperator::Mul,
+            Self::Div => BinaryOperator::Div,
+            Self::Pow => BinaryOperator::Pow,
+            Self::Mod => BinaryOperator::ModShift(ModShiftOperator::Mod),
+            Self::Or => BinaryOperator::AndOr(AndOrOperator::Or),
+            Self::And => BinaryOperator::AndOr(AndOrOperator::And),
+            Self::Xor => BinaryOperator::AndOr(AndOrOperator::Xor),
+        })
+    }
 }

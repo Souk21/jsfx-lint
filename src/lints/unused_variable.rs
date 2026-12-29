@@ -149,6 +149,21 @@ mod tests {
     }
 
     #[test]
+    fn one_letter_member_of_ref_arg() {
+        let source = indoc! {"
+            @init
+            function read(a*) (
+                _ = a.b;
+            );
+            hello.b = 10;
+            read(hello);
+        "};
+        let (_, issues) = File::lint_with_default_config(source);
+        assert!(!issues.has(&IssueKind::GlobalNeverWritten));
+        assert!(!issues.has(&IssueKind::GlobalNeverRead));
+    }
+
+    #[test]
     fn this() {
         let source = indoc! {"
             @init
@@ -181,5 +196,18 @@ mod tests {
         "#};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(!issues.has(&IssueKind::GlobalNeverRead));
+    }
+
+    #[test]
+    fn written_by_builtin() {
+        for call in [
+            "atomic_set(foo, 1)",
+            "stack_pop(foo)",
+            "match(\"%{foo}d\", \"1\")",
+        ] {
+            let source = format!("@init\n{call};\nbar = foo;\n");
+            let (_, issues) = File::lint_with_default_config(&source);
+            assert!(!issues.has(&IssueKind::GlobalNeverWritten), "{call}");
+        }
     }
 }

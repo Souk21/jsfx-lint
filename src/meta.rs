@@ -8,6 +8,7 @@ use crate::{
     file::File,
     issue::IssueTracker,
     location::{LineCol, Location},
+    options::option_names,
     rcsubstring::RcSubString,
     static_regex::static_regex,
 };
@@ -18,7 +19,10 @@ pub enum Meta {
     InPin(RcSubString),
     OutPin(RcSubString),
     Filename(RcSubString),
-    Option(RcSubString),
+    Option {
+        name: RcSubString,
+        location: Location,
+    },
     Import {
         path: RcSubString,
         location: Location,
@@ -58,13 +62,13 @@ pub fn parse_metas(
     // If no sections were found, the entire source is metas
     let first_section = first_section_pos.unwrap_or_else(|| source.len());
     let meta_source = source.substr(0..first_section);
-    let metas_regex = static_regex(r"^(\w+):(.+)$");
+    let metas_regex = static_regex(r"^(\w+):(.*)$");
 
     for (line_idx, (line, _)) in LinesRc::new(&meta_source).enumerate() {
         if line.is_empty() {
             continue;
         }
-        if line.starts_with("import ") && line.len() >= "import x".len() {
+        if line.starts_with("import ") || line.starts_with("import\t") {
             parse_import(file, &mut metas, line_idx, &line);
             continue;
         }
@@ -92,6 +96,11 @@ fn parse_other(
     };
     let meta_type = line.substr(meta_type.start()..meta_type.end());
     let meta_value = line.substr(meta_value.start()..);
+    // Each pin is a channel, even without a name
+    if meta_value.is_empty() && !matches!(meta_type.as_str(), "in_pin" | "out_pin") {
+        return;
+    }
+    let value_start = meta_type.len() + ":".len();
     let location = Location {
         section: None,
         file: file.clone(),
@@ -99,7 +108,7 @@ fn parse_other(
             start_line: line_pos,
             end_line: line_pos,
             start_column: 1,
-            end_column: meta_type.len() + ":".len() + meta_value.len() + 1,
+            end_column: value_start + meta_value.len() + 1,
         },
     };
     if let Some(id) = meta_type.strip_prefix("slider") {
@@ -107,11 +116,15 @@ fn parse_other(
         return;
     }
     match meta_type.as_str() {
-        "options" => static_regex(r"\S+\s*=\s*\S+|\S+")
-            .find_iter(meta_value.as_str())
-            .for_each(|m| {
-                metas.push(Meta::Option(meta_value.substr(m.start()..m.end())));
-            }),
+        "options" => {
+            for range in option_names(&meta_value) {
+                let mut location = location.clone();
+                location.line_col.start_column = value_start + range.start + 1;
+                location.line_col.end_column = value_start + range.end + 1;
+                let name = meta_value.substr(range);
+                metas.push(Meta::Option { name, location });
+            }
+        }
         "desc" => metas.push(Meta::Desc(meta_value)),
         "in_pin" => metas.push(Meta::InPin(meta_value)),
         "out_pin" => metas.push(Meta::OutPin(meta_value)),
@@ -121,7 +134,13 @@ fn parse_other(
 }
 
 fn parse_import(file: &Rc<File>, metas: &mut Vec<Meta>, line_idx: usize, line: &RcSubString) {
-    if let Some(path) = line.strip_prefix("import ") {
+    // Same as the official implementation: a tab before the path is part of the path (so the file won't be found)
+    let path = line.strip_prefix("import").map(|rest| {
+        let start = rest.len() - rest.trim_start_matches(' ').len();
+        let end = rest.trim_end_matches([' ', '\t']).len();
+        rest.substr(start..end)
+    });
+    if let Some(path) = path.filter(|path| !path.is_empty()) {
         let location = Location {
             section: None,
             file: file.clone(),

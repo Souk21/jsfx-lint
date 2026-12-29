@@ -61,7 +61,7 @@ impl Section {
             // name needs to end with '.' + function name
             if !name
                 .to_ascii_lowercase()
-                .ends_with(&format!(".{}", &f.name.to_lower()))
+                .ends_with(&format!(".{}", f.name.to_lower()))
             {
                 continue;
             }
@@ -87,7 +87,7 @@ impl Section {
             // name needs to end with '.' + function name
             if !name
                 .to_ascii_lowercase()
-                .ends_with(&format!(".{}", &f.name.to_lower()))
+                .ends_with(&format!(".{}", f.name.to_lower()))
             {
                 continue;
             }
@@ -126,6 +126,11 @@ impl Section {
             chunk.print_ast(indent.len() + 3);
         }
     }
+}
+
+/// Removes the comment at the end of the params of a `@section` line
+pub fn strip_comment(params: &str) -> &str {
+    params.split("//").next().unwrap_or_default()
 }
 
 fn get_repair_str(er: &lrpar::ParseError<lrlex::DefaultLexeme, u32>) -> String {

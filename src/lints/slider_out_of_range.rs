@@ -22,6 +22,8 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
         else {
             continue;
         };
+        // Sliders can be reversed, e.g. `<1,0,1>`
+        let (min, max) = (min.min(*max), min.max(*max));
         for access in &variable.accesses {
             let TopLevel {
                 info:
@@ -38,8 +40,8 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             let Value::Number(number) = value else {
                 continue;
             };
-            check_min(issues, identifier, id, location, *number, *min);
-            check_max(issues, identifier, id, location, *number, *max);
+            check_min(issues, identifier, id, location, *number, min);
+            check_max(issues, identifier, id, location, *number, max);
         }
     }
 }
@@ -131,5 +133,59 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(issues.has(&IssueKind::SliderOutOfRange));
+    }
+
+    #[test]
+    fn reversed_slider() {
+        for (value, expected) in [
+            ("0.5", false),
+            ("0", false),
+            ("1", false),
+            ("2", true),
+            ("-1", true),
+        ] {
+            let source = format!("slider1:coucou=1.0<1,0,1> Hello\n@init\ncoucou = {value};\n");
+            let (_, issues) = File::lint_with_default_config(&source);
+            assert_eq!(
+                issues.has(&IssueKind::SliderOutOfRange),
+                expected,
+                "{value}"
+            );
+        }
+    }
+
+    #[track_caller]
+    fn assert_out_of_range(code: &str, expected: bool) {
+        let source = format!("slider1:foo=0<0,1,1>Slider1\n@init\n{code}\n");
+        let (_, issues) = File::lint_with_default_config(&source);
+        assert_eq!(issues.has(&IssueKind::SliderOutOfRange), expected, "{code}");
+    }
+
+    #[test]
+    fn value_modified_conditionally() {
+        // `a` may still be 2 or 0
+        assert_out_of_range("a = 2; foo = a;", true);
+        assert_out_of_range("a = 0; b && (a = 2); foo = a;", false);
+        assert_out_of_range("a = 0; b || (a = 2); foo = a;", false);
+        assert_out_of_range("a = 0; loop(b, a = 2); foo = a;", false);
+        assert_out_of_range("a = 0; while (b) (a = 2;); foo = a;", false);
+        // The left side always runs, and values are known inside of the code that may not run
+        assert_out_of_range("(a = 2) && b; foo = a;", true);
+        assert_out_of_range("a = 2; b && (foo = a);", true);
+        assert_out_of_range("while (a = 2; b); foo = a;", true);
+    }
+
+    #[test]
+    fn value_modified_by_builtin() {
+        assert_out_of_range("a = 2; atomic_set(a, 1); foo = a;", false);
+        assert_out_of_range("a = 2; stack_pop(a); foo = a;", false);
+        assert_out_of_range("a = 2; match(\"%4{a}d\", #s); foo = a;", false);
+    }
+
+    #[test]
+    fn integer_operators_truncate() {
+        // This would be 3 if operands were rounded
+        assert_out_of_range("a = 1.7; a |= 1; foo = a;", false);
+        assert_out_of_range("a = 1.7; a |= 2; foo = a;", true);
     }
 }

@@ -1,8 +1,12 @@
 use std::ops::Range;
 
 use std::error::Error;
+use std::time::Duration;
 
 use crate::{file::File, static_regex::static_regex};
+
+/// Maximum duration of each `eel_pp` run
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Chunk {
@@ -13,6 +17,13 @@ pub struct Chunk {
 
 /// Preprocess `source` and return `(processed_source, chunks)`.
 pub fn preprocess(source: &str) -> Result<(String, Vec<Chunk>), Box<dyn Error>> {
+    preprocess_with_timeout(source, TIMEOUT)
+}
+
+fn preprocess_with_timeout(
+    source: &str,
+    timeout: Duration,
+) -> Result<(String, Vec<Chunk>), Box<dyn Error>> {
     // This function preprocess file chunk by chunk, to be able to know the delta of each chunk.
     // Each pass pre-process from the beginning of the file to the beginning of next chunk, or EOF if it's the last chunk.
     // e.g. if there are 3 pp blocks in a file, `eel_pp` will be called 3 times.
@@ -26,7 +37,12 @@ pub fn preprocess(source: &str) -> Result<(String, Vec<Chunk>), Box<dyn Error>> 
         // What's between the end of the chunk and the beginning of the next chunk (or EOF)
         let epilogue = source.get(pp_range.end..to_process_end).unwrap_or_default();
         let to_process = source.get(..to_process_end).unwrap_or_default();
-        let processed = File::preprocess_str(to_process)?;
+        let processed = File::preprocess_str(to_process, timeout).map_err(|error| {
+            // The previous blocks already ran successfully, so the error comes from this one
+            let before = source.get(..pp_range.start).unwrap_or_default();
+            let line = before.matches('\n').count() + 1;
+            format!("`<? ?>` block at line {line}: {error}")
+        })?;
         // Will be 0 if the epilogue is longer than the processed string
         let epilogue_start_in_processed = processed.len().saturating_sub(epilogue.len());
         let found = processed.ends_with(epilogue);
@@ -52,7 +68,7 @@ pub fn preprocess(source: &str) -> Result<(String, Vec<Chunk>), Box<dyn Error>> 
     Ok((final_pass.unwrap_or_else(|| String::from(source)), chunks))
 }
 
-fn collect_preprocessor_ranges(source: &str) -> Vec<Range<usize>> {
+pub fn collect_preprocessor_ranges(source: &str) -> Vec<Range<usize>> {
     // "(?s)" makes "." match newlines
     let regex = static_regex(r"(?s)<\?.*?\?>");
     regex.find_iter(source).map(|m| m.range()).collect()
@@ -60,8 +76,9 @@ fn collect_preprocessor_ranges(source: &str) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::preprocessor::{collect_preprocessor_ranges, preprocess};
+    use crate::preprocessor::{collect_preprocessor_ranges, preprocess, preprocess_with_timeout};
     use indoc::indoc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn single_line() {
@@ -250,5 +267,26 @@ mod tests {
             chunks[0].processed.end,
             prelude.len() + expected_block.len()
         );
+    }
+
+    #[test]
+    fn endless_loop() {
+        for code in ["1;", r#"printf("a");"#] {
+            let source =
+                format!("a = 1;\n<? printf(\"b = 2;\") ?>\n<? while(1) ({code}); ?>\nc = 3;");
+            let start = Instant::now();
+            let error = preprocess_with_timeout(&source, Duration::from_secs(1)).unwrap_err();
+            assert!(start.elapsed() < Duration::from_secs(4));
+            let error = error.to_string();
+            assert!(error.contains("line 3"), "{error}");
+            assert!(error.contains("endless loop"), "{error}");
+        }
+    }
+
+    #[test]
+    fn output_larger_than_pipe_buffer() {
+        let source = r#"<? loop(100000, printf("b = 2;\n")); ?>"#;
+        let (processed, _) = preprocess(source).unwrap();
+        assert_eq!(processed, "b = 2;\n".repeat(100_000));
     }
 }

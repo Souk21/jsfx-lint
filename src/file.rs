@@ -1,10 +1,12 @@
 #[cfg(test)]
 use crate::{issue::IssueTracker, program::Program};
-use crate::{preprocessor, rcsubstring::RcSubString};
-use std::collections::HashSet;
+use crate::{line_table::LineTable, preprocessor, rcsubstring::RcSubString};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::process::Stdio;
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
 use std::{
     error::Error,
     fs,
@@ -19,8 +21,37 @@ pub struct File {
     pub short_path: Option<String>,
     pub raw: String,
     pub processed: RcSubString,
+    /// Lines of `raw`
+    pub raw_lines: LineTable,
+    /// Lines of `processed`
+    pub processed_lines: LineTable,
     pub is_entry: bool,
     pub pp_chunks: Vec<preprocessor::Chunk>,
+}
+
+/// Text of the files open in an editor, used instead of the one on disk when they are imported
+#[derive(Debug, Default)]
+pub struct OpenFiles {
+    /// By canonical path
+    texts: HashMap<PathBuf, String>,
+}
+
+impl OpenFiles {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a file, or replaces its text
+    pub fn insert(&mut self, path: &str, text: String) {
+        self.texts.insert(File::canonical_path(path), text);
+    }
+}
+
+/// What `eel_pp` wrote to stdout and stderr
+pub struct PreprocessorOutput {
+    pub processed: String,
+    /// Empty if it succeeded. Otherwise, `processed` is empty.
+    pub errors: String,
 }
 
 pub enum FindImportRealPathResult {
@@ -32,6 +63,8 @@ pub enum FindImportResult {
     /// The file is the entry file, or was already imported (directly or not)
     AlreadyImported,
     NotFound,
+    /// The file exists, but reading or preprocessing it failed
+    Unreadable(Box<dyn Error>),
 }
 
 impl File {
@@ -40,17 +73,24 @@ impl File {
         short_path: String,
         is_entry: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        // Replace tabs with spaces to avoid issues with error reporting and formatting.
-        let raw = fs::read_to_string(&full_path)?.replace('\t', "    ");
-        let (processed, diffs) = preprocessor::preprocess(&raw)?;
-        Ok(Self {
-            full_path: Some(full_path),
-            short_path: Some(short_path),
-            raw,
-            processed: RcSubString::from_str(&processed),
-            pp_chunks: diffs,
-            is_entry,
-        })
+        let raw =
+            fs::read_to_string(&full_path).map_err(|error| format!("{full_path}: {error}"))?;
+        Self::from_source(full_path, short_path, raw, is_entry)
+    }
+
+    /// Creates a file from its text, which can be different from the one on disk (e.g. unsaved changes in an editor).
+    /// `full_path` is used to find imports.
+    pub fn from_source(
+        full_path: String,
+        short_path: String,
+        raw: String,
+        is_entry: bool,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut file = Self::from_str(&raw).map_err(|error| format!("{full_path}: {error}"))?;
+        file.full_path = Some(full_path);
+        file.short_path = Some(short_path);
+        file.is_entry = is_entry;
+        Ok(file)
     }
 
     pub fn from_str(source: &str) -> Result<Self, Box<dyn Error>> {
@@ -58,6 +98,8 @@ impl File {
         Ok(Self {
             full_path: None,
             short_path: None,
+            raw_lines: LineTable::new(source),
+            processed_lines: LineTable::new(&processed),
             processed: RcSubString::from_str(&processed),
             raw: String::from(source),
             is_entry: true,
@@ -82,8 +124,8 @@ impl File {
     pub fn lint_with_default_config(source: &str) -> (Program, IssueTracker) {
         let file = Rc::new(Self::from_str(source).unwrap());
         let mut issues = IssueTracker::new();
-        let program = Program::from_file(&file, &mut issues).unwrap();
-        program.lint(&mut issues);
+        let program = Program::from_file(&file, &mut issues);
+        program.run_lints(&mut issues);
         (program, issues)
     }
 
@@ -92,27 +134,37 @@ impl File {
         fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
     }
 
-    /// Finds and loads an import, unless it's in `visited` (canonical paths). Adds it to `visited`.
+    /// Finds and loads an import, unless it's in `visited` (canonical paths). Adds it to `visited` if it was loaded.
     pub fn find_import(
         fx_path: &str,
         import_path: &str,
+        open_files: &OpenFiles,
         visited: &mut HashSet<PathBuf>,
-    ) -> Result<FindImportResult, Box<dyn Error>> {
+    ) -> FindImportResult {
         let found_import_path = Self::find_import_real_path(fx_path, import_path);
         let FindImportRealPathResult::Found(full_path) = found_import_path else {
-            return Ok(FindImportResult::NotFound);
+            return FindImportResult::NotFound;
         };
-        if !visited.insert(Self::canonical_path(&full_path)) {
-            return Ok(FindImportResult::AlreadyImported);
+        let canonical_path = Self::canonical_path(&full_path);
+        if visited.contains(&canonical_path) {
+            return FindImportResult::AlreadyImported;
         }
-        Ok(FindImportResult::Found(Rc::new(Self::from_filesystem(
-            full_path,
-            import_path.to_string(),
-            false,
-        )?)))
+        let short_path = import_path.to_string();
+        let file = match open_files.texts.get(&canonical_path) {
+            Some(text) => Self::from_source(full_path, short_path, text.clone(), false),
+            None => Self::from_filesystem(full_path, short_path, false),
+        };
+        match file {
+            Ok(file) => {
+                visited.insert(canonical_path);
+                FindImportResult::Found(Rc::new(file))
+            }
+            // Not added to `visited`, so that every `import` of this file is reported
+            Err(error) => FindImportResult::Unreadable(error),
+        }
     }
 
-    fn find_import_real_path(fx_path: &str, import_path: &str) -> FindImportRealPathResult {
+    pub fn find_import_real_path(fx_path: &str, import_path: &str) -> FindImportRealPathResult {
         fn remove_leftmost_component(path: &str) -> String {
             let mut iter = Path::new(path).iter();
             iter.next();
@@ -176,7 +228,8 @@ impl File {
 
     fn jsfx_effects_path() -> Option<PathBuf> {
         if cfg!(target_os = "windows") {
-            Some(PathBuf::from("%APPDATA%\\REAPER\\Effects"))
+            let app_data = std::env::var_os("APPDATA")?;
+            Some(PathBuf::from(app_data).join("REAPER").join("Effects"))
         } else if cfg!(target_os = "linux") {
             let home = std::env::var("HOME").ok()?;
             Some(PathBuf::from(home).join(".config/REAPER/Effects"))
@@ -212,23 +265,68 @@ impl File {
             .ok_or_else(|| "eel_pp not found in the same directory as the executable".into())
     }
 
-    pub fn preprocess_str(source: &str) -> Result<String, Box<dyn Error>> {
+    /// Preprocesses `source`. The errors of `eel_pp` are only printed to stderr.
+    pub fn preprocess_str(source: &str, timeout: Duration) -> Result<String, Box<dyn Error>> {
+        let PreprocessorOutput { processed, errors } = Self::run_eel_pp(source, timeout)?;
+        eprint!("{errors}");
+        Ok(processed)
+    }
+
+    /// Runs `eel_pp` on `source`. Fails if it takes longer than `timeout`, as a `<? ?>` block can contain an endless loop.
+    pub fn run_eel_pp(
+        source: &str,
+        timeout: Duration,
+    ) -> Result<PreprocessorOutput, Box<dyn Error>> {
         let path = Self::eel_pp_path()?;
         let mut command = std::process::Command::new(path)
             .arg("-")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
         let mut stdin = command.stdin.take().ok_or("Failed to open eel_pp stdin")?;
+        let mut stdout = command
+            .stdout
+            .take()
+            .ok_or("Failed to open eel_pp stdout")?;
+        let mut stderr = command
+            .stderr
+            .take()
+            .ok_or("Failed to open eel_pp stderr")?;
         let string = source.to_string();
         std::thread::spawn(move || {
             // This fails if eel_pp exits before reading everything. What it did output is still used.
             let _ = stdin.write_all(string.as_bytes());
         });
-        let output = command.wait_with_output()?;
-        Ok(String::from(
-            str::from_utf8(&output.stdout).unwrap_or_default(),
-        ))
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut output = Vec::new();
+            let mut errors = Vec::new();
+            // Errors are short, so they can't fill the pipe and block `eel_pp` while its output is read
+            let result = stdout
+                .read_to_end(&mut output)
+                .and_then(|_| stderr.read_to_end(&mut errors))
+                .map(|_| (output, errors));
+            // This fails if the timeout was reached, and nobody is waiting for the output anymore
+            let _ = sender.send(result);
+        });
+        let output = receiver.recv_timeout(timeout);
+        if output.is_err() {
+            // Also closes the pipes, which ends both threads
+            command.kill()?;
+        }
+        // Always wait, to not leave a zombie process
+        command.wait()?;
+        let (output, errors) = output.map_err(|_| {
+            format!(
+                "the preprocessor took more than {} seconds, there may be an endless loop",
+                timeout.as_secs_f32()
+            )
+        })??;
+        Ok(PreprocessorOutput {
+            processed: String::from(str::from_utf8(&output).unwrap_or_default()),
+            errors: String::from_utf8_lossy(&errors).to_string(),
+        })
     }
 
     pub fn get_printable_path(&self) -> &str {

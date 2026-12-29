@@ -1,5 +1,6 @@
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
+use indexmap::IndexMap;
 use uuid::Uuid;
 
 use crate::iterators::ast_walk::AstWalk;
@@ -126,7 +127,7 @@ pub enum ModifierKind {
 pub struct Fun {
     pub name: RcSubString,
     pub args: Vec<Arg>,
-    pub modifiers: HashMap<ModifierKind, Vec<Modifier>>,
+    pub modifiers: IndexMap<ModifierKind, Vec<Modifier>>,
     pub context: MaybeContext,
     pub location: Option<Location>,
     pub is_builtin: bool,
@@ -135,6 +136,8 @@ pub struct Fun {
     /// A function has side effects if its body includes any write accesses,
     /// or calls to functions with side effects
     pub has_side_effects: bool,
+    /// Builtin that should not be suggested (e.g. because it's obsolete)
+    pub is_hidden: bool,
 }
 
 type ArgIndex = usize;
@@ -187,7 +190,7 @@ fn identifier_refers_to_fun_ref_arg(arg: &Arg, identifier: &RcSubString) -> bool
     let identifier_lower = identifier.to_lower();
     let exact_match = arg_name_lower == identifier_lower;
     let ref_match = identifier_lower.starts_with(&format!("{arg_name_lower}."))
-        && identifier_lower.len() > arg_name_lower.len() + ".".len() + 1;
+        && identifier_lower.len() > arg_name_lower.len() + ".".len();
     exact_match || ref_match
 }
 
@@ -291,6 +294,12 @@ pub fn get_args_min_max(args: &Vec<Arg>) -> (usize, usize) {
 }
 
 pub fn match_arg_count(param_count: usize, args: &Vec<Arg>) -> bool {
+    let (min, max) = get_args_min_max(args);
+    match_min_max(param_count, min, max)
+}
+
+/// Whether a function that has between `min` and `max` arguments can be called with `param_count` parameters
+pub fn match_min_max(param_count: usize, min: usize, max: usize) -> bool {
     // Note: When resolving fun call, due to implicit param passing, this situation arises:
     // ```
     // function foo() {};
@@ -303,7 +312,6 @@ pub fn match_arg_count(param_count: usize, args: &Vec<Arg>) -> bool {
     // function foo() {};
     // foo(1); // foo() is called and '1' is discarded
     // ```
-    let (min, max) = get_args_min_max(args);
     let implicit_zero = param_count == 0 && min == 1 && max == 1;
     let implicit_discard = param_count == 1 && min == 0 && max == 0;
     let normal_match = param_count >= min && param_count <= max;

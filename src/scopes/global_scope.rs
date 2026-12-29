@@ -2,13 +2,14 @@ use crate::access;
 use crate::meta::Meta;
 use crate::scopes::GlobalScope;
 use crate::variables::{BuiltinVar, IsBuiltin, MaybeBoundToSlider, Variable, is_bound_to_slider};
+use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 impl GlobalScope {
     pub fn new(builtin_vars: HashMap<String, Rc<BuiltinVar>>) -> Self {
         Self {
-            variables: HashMap::new(),
+            variables: IndexMap::new(),
             builtin_vars,
         }
     }

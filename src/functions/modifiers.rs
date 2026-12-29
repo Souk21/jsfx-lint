@@ -1,7 +1,7 @@
 use crate::ast::Ast;
 use crate::functions::{Arg, Modifier, ModifierKind};
 use crate::located_ast::LocatedAst;
-use std::collections::HashMap;
+use indexmap::IndexMap;
 use std::fmt::{Display, Formatter};
 
 impl Display for ModifierKind {
@@ -16,11 +16,11 @@ impl Display for ModifierKind {
 
 pub(super) fn collect_fn_mods(
     modifiers_opt: &Option<Vec<LocatedAst>>,
-) -> HashMap<ModifierKind, Vec<Modifier>> {
-    let mut hashmap = HashMap::new();
+) -> IndexMap<ModifierKind, Vec<Modifier>> {
+    let mut mods_by_kind = IndexMap::new();
     let Some(modifiers) = modifiers_opt else {
         // No modifiers
-        return hashmap;
+        return mods_by_kind;
     };
     for modifier in modifiers {
         let Ast::FunMod { kind, args, .. } = &modifier.ast else {
@@ -62,7 +62,7 @@ pub(super) fn collect_fn_mods(
                 });
             }
         }
-        hashmap.entry(kind.clone()).or_default().push(modifier);
+        mods_by_kind.entry(kind.clone()).or_default().push(modifier);
     }
-    hashmap
+    mods_by_kind
 }

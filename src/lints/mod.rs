@@ -21,8 +21,10 @@ pub mod sprintf_args;
 pub mod string_arg_in_local_mod;
 pub mod too_many_params;
 pub mod unknown_function;
+pub mod unknown_option;
 pub mod unnecessary_comma;
 pub mod unnecessary_semicolon;
+pub mod unreachable_code;
 pub mod unreachable_function;
 pub mod unused_args;
 pub mod unused_function;
@@ -63,8 +65,10 @@ pub fn get() -> Vec<Lint> {
         string_arg_in_local_mod::lint,
         too_many_params::lint,
         unknown_function::lint,
+        unknown_option::lint,
         unnecessary_comma::lint,
         unnecessary_semicolon::lint,
+        unreachable_code::lint,
         unreachable_function::lint,
         unused_args::lint,
         unused_function::lint,

@@ -2,9 +2,18 @@ use crate::access;
 use crate::access::{
     Info, Origin, Return, ReturnKind, Undetermined, get_value_from_previous_accesses,
 };
+use crate::located_ast::LocatedAst;
 use crate::value::Value;
 
 impl Return {
+    pub(super) fn value(value: Value, ast: &LocatedAst) -> Self {
+        Self {
+            kind: ReturnKind::Value(value),
+            location: ast.location.clone(),
+            potential: false,
+        }
+    }
+
     pub(super) fn is_equivalent(&self, other: &Self) -> bool {
         match &self.kind {
             ReturnKind::Named(name) => match &other.kind {
@@ -22,10 +31,11 @@ impl Return {
         }
     }
 
+    /// `accesses` are the ones of the function that returns
     pub fn named_to_value(&self, accesses: &Vec<Undetermined>) -> Self {
         match &self.kind {
             ReturnKind::Named(name) => {
-                let value = get_value_from_previous_accesses(name, accesses);
+                let value = get_value_from_previous_accesses(name, &self.location, accesses);
                 Self {
                     kind: ReturnKind::Value(value),
                     location: self.location.clone(),

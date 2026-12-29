@@ -1,5 +1,5 @@
+use crate::format_string::{Specifier, specifiers};
 use crate::functions::{FunCall, ParamKind};
-use crate::static_regex::static_regex;
 use crate::{IssueKind, Program, issue::IssueTracker};
 use std::rc::Rc;
 
@@ -23,16 +23,10 @@ fn warn_sprintf_args(fun_call: &Rc<FunCall>, issues: &mut IssueTracker) {
     let Some(formats) = fun_call.params.get(1) else {
         return;
     };
-    let reg = static_regex(r"(%%[^{% ]+)|(%[^{% ]+)");
     for format in formats {
         if let ParamKind::StringValue { value } = &format.kind {
-            // Count "%"
-            // Only count the 2nd capturing group, the first is there to make sure "%%" is not matched
-            // as there are no back-ref in rust regex
-            let matches = reg
-                .captures_iter(value)
-                .filter(|c| c.get(1).is_none())
-                .count();
+            let found = specifiers(value);
+            let matches = found.iter().filter(|s| Specifier::uses_param(s)).count();
             if fun_call.params.len() != matches + 2 {
                 issues.add(
                     IssueKind::SprintfParams,
@@ -110,5 +104,15 @@ mod tests {
             "#};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(!issues.has(&IssueKind::SprintfParams));
+    }
+
+    #[test]
+    fn named_variable_with_modifiers() {
+        for format in ["%5.2{x}f", "%{x}5.2f"] {
+            let source = format!("@init\nx = 1;\nsprintf(#, \"{format}\");\n");
+            let (_, issues) = File::lint_with_default_config(&source);
+            assert!(!issues.has(&IssueKind::SprintfParams), "{format}");
+            assert!(!issues.has(&IssueKind::GlobalNeverRead), "{format}");
+        }
     }
 }

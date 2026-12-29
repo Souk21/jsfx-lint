@@ -3,7 +3,10 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::io::Write;
 use std::path::Path;
-use std::{collections::BTreeMap, error::Error};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+};
 use std::{env, path::PathBuf};
 
 use cfgrammar::yacc::YaccKind;
@@ -29,8 +32,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .lexer_in_src_dir("../grammar/eel2.l")?
         .build()?;
 
-    generate_functions()?;
-    generate_variables()?;
+    let mut docs = generate_functions()?;
+    docs.extend(generate_variables()?);
+    generate_docs(&docs)?;
+    generate_options()?;
     generate_globals()?;
     generate_config()?;
     Ok(())
@@ -117,7 +122,7 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
         pub enum Severity {
             #(#severities_enum,)*
         }
-        #[derive(Eq, Hash, PartialEq, Debug)]
+        #[derive(Eq, Hash, PartialEq, Debug, Clone)]
         pub enum IssueKind {
             #(#issue_kinds,)*
         }
@@ -176,18 +181,122 @@ fn parse_contexts<'a>(contexts: &'a str, line: &str) -> Result<Vec<&'a str>, Str
         .collect()
 }
 
-fn generate_variables() -> Result<(), Box<dyn std::error::Error>> {
-    let mut writer = get_writer("variables.rs")?;
-    let path = env::current_dir()?.join("data/variables");
-    let data = fs::read_to_string(path)?;
-    let mut variables = Vec::new();
+/// Builtins that share the same documentation
+struct Entry {
+    /// The headings, without the `# `
+    declarations: Vec<String>,
+    doc: String,
+}
+
+/// Parses a Markdown file of `data/`. Their syntax is described at the top of these files.
+fn parse_entries(path: &str) -> Result<Vec<Entry>, Box<dyn std::error::Error>> {
+    let data = fs::read_to_string(env::current_dir()?.join(path))?;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut is_code = false;
     for line in data.lines() {
-        if line.is_empty() {
-            continue;
+        if line.starts_with("```") {
+            is_code = !is_code;
         }
-        if line.starts_with('!') {
-            continue;
+        if let (false, Some(declaration)) = (is_code, line.strip_prefix("# ")) {
+            let declaration = declaration.trim().to_string();
+            match entries.last_mut() {
+                Some(entry) if entry.doc.is_empty() => entry.declarations.push(declaration),
+                _ => entries.push(Entry {
+                    declarations: vec![declaration],
+                    doc: String::new(),
+                }),
+            }
+        } else if let Some(entry) = entries.last_mut() {
+            entry.doc.push_str(line);
+            entry.doc.push('\n');
         }
+    }
+    if is_code {
+        return Err(format!("Unclosed code block in {path}").into());
+    }
+    if let Some(entry) = entries.iter().find(|entry| entry.doc.trim().is_empty()) {
+        return Err(format!("Not documented in {path}: {:?}", entry.declarations).into());
+    }
+    Ok(entries)
+}
+
+/// Names of builtins, and their documentation
+type Docs = Vec<(Vec<String>, String)>;
+
+/// Returns each declaration, whether it's the first one of its entry, and its documentation
+fn declarations(entries: &[Entry]) -> impl Iterator<Item = (&str, bool, &str)> {
+    entries.iter().flat_map(|entry| {
+        let declarations = entry.declarations.iter().enumerate();
+        declarations.map(|(idx, line)| (line.as_str(), idx == 0, entry.doc.as_str()))
+    })
+}
+
+/// Unless `is_first`, the documentation is shared with the previous name
+fn add_doc(docs: &mut Docs, name: &str, is_first: bool, doc: &str) {
+    match docs.last_mut() {
+        Some((names, _)) if !is_first => names.push(name.to_string()),
+        _ => docs.push((vec![name.to_string()], doc.to_string())),
+    }
+}
+
+fn generate_docs(docs: &Docs) -> Result<(), Box<dyn std::error::Error>> {
+    let mut writer = get_writer("docs.rs")?;
+    let mut seen = BTreeSet::new();
+    if let Some(name) = docs
+        .iter()
+        .flat_map(|(names, _)| names)
+        .find(|name| !seen.insert(*name))
+    {
+        return Err(format!("Declared twice in data/: {name}").into());
+    }
+    let arms = docs.iter().map(|(names, doc)| {
+        let doc = doc.trim();
+        quote! { #(#names)|* => #doc }
+    });
+    let result = quote! {
+        /// `name` is lowercase, and `splN` for all the `spl` variables (same for `sliderN` and `regN`)
+        fn get_builtin_doc(name: &str) -> Option<&'static str> {
+            Some(match name {
+                #(#arms,)*
+                _ => return None,
+            })
+        }
+    };
+    write!(writer, "{}", result)?;
+    Ok(())
+}
+
+fn generate_options() -> Result<(), Box<dyn std::error::Error>> {
+    let mut writer = get_writer("options.rs")?;
+    let mut options = Vec::new();
+    let mut seen = BTreeSet::new();
+    let entries = parse_entries("data/options.md")?;
+    for (line, _, doc) in declarations(&entries) {
+        let (name, value) = match line.split_once('=') {
+            Some((name, value)) => (name, quote! { Some(#value) }),
+            None => (line, quote! { None }),
+        };
+        let is_valid = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if name.is_empty() || !name.chars().all(is_valid) || !seen.insert(name) {
+            return Err(format!("Invalid or duplicate option in data/options.md: {line}").into());
+        }
+        let doc = doc.trim();
+        options.push(quote! {
+            crate::options::OptionInfo { name: #name, value: #value, doc: #doc }
+        });
+    }
+    let result = quote! {
+        const OPTIONS: &[crate::options::OptionInfo] = &[#(#options),*];
+    };
+    write!(writer, "{}", result)?;
+    Ok(())
+}
+
+fn generate_variables() -> Result<Docs, Box<dyn std::error::Error>> {
+    let mut writer = get_writer("variables.rs")?;
+    let mut variables = Vec::new();
+    let mut docs = Docs::new();
+    for (line, is_first, doc) in declarations(&parse_entries("data/variables.md")?) {
         let mut parsing_rw = false;
         let mut last_index = 0;
         let mut readable = false;
@@ -233,50 +342,30 @@ fn generate_variables() -> Result<(), Box<dyn std::error::Error>> {
                 None
             }
         };
-        variables.push(quote! {
-            (String::from(#name), Rc::new(BuiltinVar {
-                name: String::from(#name),
-                context: #contexts,
-                writable: #writable,
-                readable: #readable,
-            })),
-        });
-    }
-    // Add `splN` variables
-    for i in 0..MAX_TRACK_CHANNEL_COUNT {
-        let name = format!("spl{i}");
-        variables.push(quote! {
-            (String::from(#name), Rc::new(BuiltinVar {
-                name: String::from(#name),
-                context: Some(Context::from_vec(vec!["sample"])),
-                writable: true,
-                readable: true,
-            })),
-        });
-    }
-    // Add `sliderN` variables
-    for i in 1..=MAX_SLIDER_COUNT {
-        let name = format!("slider{i}");
-        variables.push(quote! {
-            (String::from(#name), Rc::new(BuiltinVar {
-                name: String::from(#name),
-                context: None,
-                writable: true,
-                readable: true,
-            })),
-        });
-    }
-    // Add `regN` variables (note there's a leading zero in reg01 -> reg09)
-    for i in 0..100 {
-        let name = format!("reg{i:0>2}");
-        variables.push(quote! {
-            (String::from(#name), Rc::new(BuiltinVar {
-                name: String::from(#name),
-                context: None,
-                writable: true,
-                readable: true,
-            })),
-        });
+        let name = name.filter(|_| readable || writable);
+        let name = name.ok_or_else(|| format!("Invalid variable in data/variables.md: {line}"))?;
+        add_doc(&mut docs, name, is_first, doc);
+        let names: Vec<String> = match name {
+            "splN" => (0..MAX_TRACK_CHANNEL_COUNT)
+                .map(|i| format!("spl{i}"))
+                .collect(),
+            "sliderN" => (1..=MAX_SLIDER_COUNT)
+                .map(|i| format!("slider{i}"))
+                .collect(),
+            // Note there's a leading zero in reg01 -> reg09
+            "regN" => (0..100).map(|i| format!("reg{i:0>2}")).collect(),
+            _ => vec![name.to_string()],
+        };
+        for name in names {
+            variables.push(quote! {
+                (String::from(#name), Rc::new(BuiltinVar {
+                    name: String::from(#name),
+                    context: #contexts,
+                    writable: #writable,
+                    readable: #readable,
+                })),
+            });
+        }
     }
     let result = quote! {
         use crate::functions::Arg;
@@ -288,16 +377,20 @@ fn generate_variables() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     write!(writer, "{}", result)?;
-    Ok(())
+    Ok(docs)
 }
 
-fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
+fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
     let mut writer = get_writer("functions.rs")?;
-    let path = env::current_dir()?.join("data/functions");
-    let data = fs::read_to_string(path)?;
     let mut functions = Vec::new();
-    for line in data.lines() {
-        if line.is_empty() {
+    let mut keywords = Vec::new();
+    let mut docs = Docs::new();
+    for (line, is_first, doc) in declarations(&parse_entries("data/functions.md")?) {
+        if let Some(signature) = line.strip_suffix("[keyword]") {
+            let signature = signature.trim();
+            let name = signature.split('(').next().unwrap_or_default();
+            add_doc(&mut docs, name, is_first, doc);
+            keywords.push(quote! { (#name, #signature) });
             continue;
         }
         let mut name = None;
@@ -344,7 +437,10 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
                 if char != ')' {
                     continue;
                 }
-                let context_str = &line[parsed_until..line.len()].trim();
+                let attributes = line[parsed_until..].trim();
+                let without_hidden = attributes.strip_prefix("[hidden]");
+                let is_hidden = without_hidden.is_some();
+                let context_str = without_hidden.unwrap_or(attributes).trim();
                 if !context_str.is_empty() {
                     contexts = Some(parse_contexts(context_str, line)?);
                 }
@@ -358,17 +454,19 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let uuid = Uuid::new_v4().to_string();
+                add_doc(&mut docs, name.unwrap_or_default(), is_first, doc);
                 functions.push(quote! {
                     Rc::new(Fun {
                         uuid: uuid!(#uuid),
                         is_builtin: true,
                         location: None,
-                        modifiers: HashMap::new(),
+                        modifiers: indexmap::IndexMap::new(),
                         name: RcSubString::from_str(#name),
                         args: vec![#(#args),*],
                         context: #contexts,
                         scope: FunScope::new(),
                         has_side_effects: #has_side_effects,
+                        is_hidden: #is_hidden,
                     })
                 });
                 break;
@@ -380,7 +478,7 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if functions.len() == functions_count {
-            return Err(format!("Invalid function in data/functions: {line}").into());
+            return Err(format!("Invalid function in data/functions.md: {line}").into());
         }
     }
     let result = quote! {
@@ -389,6 +487,8 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
         use crate::context::{Context, MaybeContext};
         use crate::functions::Fun;
         use crate::scopes::FunScope;
+        /// Name and signature of the functions that are part of the syntax, so they are not in `get_builtin_funs`
+        const BUILTIN_KEYWORDS: &[(&str, &str)] = &[#(#keywords),*];
         pub fn get_builtin_funs() -> Vec<Rc<Fun>> {
             vec![
                 #(#functions),*
@@ -397,7 +497,7 @@ fn generate_functions() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     write!(writer, "{}", result)?;
-    Ok(())
+    Ok(docs)
 }
 
 fn get_eel_pp_path() -> &'static str {

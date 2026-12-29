@@ -7,23 +7,23 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             continue;
         };
         // There are no non-readable variable currently
-        if !builtin.readable {
-            if let Some(read) = variable.first_read() {
-                issues.add(
-                    IssueKind::ReadUnreadable,
-                    &read.info.location,
-                    format!("Reading from non-readable variable {key}"),
-                );
-            }
+        if !builtin.readable
+            && let Some(read) = variable.first_read()
+        {
+            issues.add(
+                IssueKind::ReadUnreadable,
+                &read.info.location,
+                format!("Reading from non-readable variable {key}"),
+            );
         }
-        if !builtin.writable {
-            if let Some(write) = variable.first_write() {
-                issues.add(
-                    IssueKind::WriteToNonWritable,
-                    &write.info.location,
-                    format!("Writing to non-writable variable {key}"),
-                );
-            }
+        if !builtin.writable
+            && let Some(write) = variable.first_write()
+        {
+            issues.add(
+                IssueKind::WriteToNonWritable,
+                &write.info.location,
+                format!("Writing to non-writable variable {key}"),
+            );
         }
     }
 }

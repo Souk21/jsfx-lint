@@ -1,7 +1,7 @@
 use crate::functions::Modifier;
 use crate::functions::ModifierKind;
 use crate::{IssueKind, Program, issue::IssueTracker};
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 pub fn lint(program: &Program, issues: &mut IssueTracker) {
     for section in program.sections.values() {
@@ -30,7 +30,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
 
 pub fn warn_duplicate_arg_in_modifier(
     kind: &ModifierKind,
-    modifiers: &HashMap<ModifierKind, Vec<Modifier>>,
+    modifiers: &IndexMap<ModifierKind, Vec<Modifier>>,
     issues: &mut IssueTracker,
 ) {
     let Some(modifier) = modifiers.get(kind) else {

@@ -80,12 +80,15 @@ impl Variable {
 }
 
 pub fn looks_like_slider_n_var<'a>(metas: &'a [Meta], variable_name: &str) -> MaybeSliderNVar<'a> {
-    if !variable_name.to_ascii_lowercase().starts_with("slider")
-        || variable_name.len() > format!("slider{MAX_SLIDER_COUNT}").len()
+    // This is called for every variable by several lints, so avoid allocating
+    let Some((prefix, slider_id)) = variable_name.split_at_checked("slider".len()) else {
+        return MaybeSliderNVar::None;
+    };
+    if !prefix.eq_ignore_ascii_case("slider")
+        || slider_id.len() > MAX_SLIDER_COUNT.to_string().len()
     {
         return MaybeSliderNVar::None;
     }
-    let slider_id = variable_name.get("slider".len()..).unwrap_or_default();
     if slider_id.find(|c: char| !c.is_ascii_digit()).is_some() {
         return MaybeSliderNVar::None;
     }
@@ -121,7 +124,7 @@ pub fn is_bound_to_slider<'a>(metas: &'a [Meta], variable_name: &str) -> MaybeBo
     }
 
     for meta in metas {
-        if matches!(meta, Meta::Slider { identifier: Some(identifier), .. } if variable_name.to_ascii_lowercase() == identifier.to_lower())
+        if matches!(meta, Meta::Slider { identifier: Some(identifier), .. } if variable_name.eq_ignore_ascii_case(identifier.as_str()))
         {
             return MaybeBoundToSlider::Some(meta);
         }

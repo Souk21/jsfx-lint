@@ -90,6 +90,17 @@ mod tests {
     }
 
     #[test]
+    fn gfx_ext_flags_is_set_in_init() {
+        let source = indoc! {"
+            @init
+            gfx_ext_flags = 256;
+        "};
+        let (_, issues) = File::lint_with_default_config(source);
+        assert!(!issues.has(&IssueKind::WrongContext));
+        assert!(!issues.has(&IssueKind::WriteToNonWritable));
+    }
+
+    #[test]
     fn builtin() {
         let source = indoc! {"
             @init

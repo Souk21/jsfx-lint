@@ -5,6 +5,7 @@
 
 use crate::IssueKind;
 use crate::file::File;
+use crate::issue::write_report;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -67,8 +68,8 @@ const SNIPPETS: [&str; 46] = [
 ];
 
 fn exercise(source: &str) {
-    let (_, mut issues) = File::lint_with_default_config(source);
-    let _ = issues.write_report(&mut std::io::sink());
+    let (_, issues) = File::lint_with_default_config(source);
+    let _ = write_report(&issues.into_issues(), &mut std::io::sink());
 }
 
 struct Rng(u64);

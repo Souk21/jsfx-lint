@@ -166,7 +166,7 @@ fn variable_casing(program: &Program, issues: &mut IssueTracker) {
                     &access.info.location,
                     format!(
                         "Casing is inconsistent: `{}` was originally declared as `{}`",
-                        &access.info.accessed_as, variable.name
+                        access.info.accessed_as, variable.name
                     ),
                 );
             }

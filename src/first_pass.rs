@@ -1,10 +1,6 @@
-use std::{
-    collections::{HashMap, HashSet},
-    error::Error,
-    path::PathBuf,
-    rc::Rc,
-};
+use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
+use indexmap::IndexMap;
 use lrlex::LRNonStreamingLexerDef;
 
 use crate::{
@@ -12,10 +8,13 @@ use crate::{
     issue::IssueTracker,
     location::{LineCol, Location},
     meta::parse_metas,
-    section::Chunk,
+    section::{Chunk, strip_comment},
     static_regex::static_regex,
 };
-use crate::{file::FindImportResult, iterators::lines::Lines};
+use crate::{
+    file::{FindImportResult, OpenFiles},
+    iterators::lines::Lines,
+};
 
 use super::{Meta, Section};
 
@@ -23,7 +22,12 @@ use super::{Meta, Section};
 #[derive(Debug)]
 pub struct FirstPass {
     pub metas: Vec<Meta>,
-    pub sections: HashMap<&'static str, Section>,
+    /// In the same order as `SECTION_KINDS` (@init first)
+    pub sections: IndexMap<&'static str, Section>,
+    /// The file, then the ones it imports (directly or not)
+    pub files: Vec<Rc<File>>,
+    /// Paths as they are written in the `import` lines of all the files, including the ones that were not found
+    pub import_paths: Vec<String>,
 }
 
 impl FirstPass {
@@ -41,38 +45,53 @@ impl FirstPass {
         let source = &file.processed;
         let (sections, first_section_pos) = parse_sections(source, file, issues, lexer_def);
         let metas = parse_metas(source, file, first_section_pos, issues);
-        Self { metas, sections }
+        Self {
+            metas,
+            sections,
+            files: vec![file.clone()],
+            import_paths: Vec::new(),
+        }
     }
     pub fn from_file_recursive(
         file: &Rc<File>,
+        open_files: &OpenFiles,
         issues: &mut IssueTracker,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Self {
         // Each file is only imported once. Otherwise, files importing each other would never finish,
         // and code imported through several paths would be duplicated.
         let mut visited = HashSet::new();
         if let Some(path) = &file.full_path {
             visited.insert(File::canonical_path(path));
         }
-        Self::from_file_with_visited(file, issues, &mut visited)
+        let mut first_pass = Self::from_file_with_visited(file, issues, open_files, &mut visited);
+        // Only sections are reordered. The chunks of a section stay in the order they are executed.
+        first_pass.sections.sort_by_cached_key(|kind, _| {
+            crate::SECTION_KINDS
+                .iter()
+                .position(|other_kind| other_kind == kind)
+        });
+        first_pass
     }
 
     fn from_file_with_visited(
         file: &Rc<File>,
         issues: &mut IssueTracker,
+        open_files: &OpenFiles,
         visited: &mut HashSet<PathBuf>,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Self {
         let lexer_def = grammar::lexerdef();
         let mut first_pass = Self::new(file, &lexer_def, issues);
-        first_pass.follow_imports(file, issues, visited)?;
-        Ok(first_pass)
+        first_pass.follow_imports(file, issues, open_files, visited);
+        first_pass
     }
 
     fn handle_imports(
         &mut self,
         file_full_path: &str,
         issues: &mut IssueTracker,
+        open_files: &OpenFiles,
         visited: &mut HashSet<PathBuf>,
-    ) -> Result<(), Box<dyn Error>> {
+    ) {
         for meta in &self.metas {
             let Meta::Import {
                 path: import_path,
@@ -81,7 +100,8 @@ impl FirstPass {
             else {
                 continue;
             };
-            let import_result = File::find_import(file_full_path, import_path, visited)?;
+            self.import_paths.push(import_path.to_string());
+            let import_result = File::find_import(file_full_path, import_path, open_files, visited);
             let imported_file = match import_result {
                 FindImportResult::Found(file) => file,
                 FindImportResult::AlreadyImported => continue,
@@ -93,8 +113,19 @@ impl FirstPass {
                     );
                     continue;
                 }
+                FindImportResult::Unreadable(error) => {
+                    issues.add(
+                        IssueKind::ImportUnreadable,
+                        location,
+                        format!("Unable to read import: {error}"),
+                    );
+                    continue;
+                }
             };
-            let imported = Self::from_file_with_visited(&imported_file, issues, visited)?;
+            let imported =
+                Self::from_file_with_visited(&imported_file, issues, open_files, visited);
+            self.files.extend(imported.files);
+            self.import_paths.extend(imported.import_paths);
             for (kind, section) in imported.sections {
                 match kind {
                     "init" => {
@@ -115,30 +146,29 @@ impl FirstPass {
                 }
             }
         }
-        Ok(())
     }
 
     fn follow_imports(
         &mut self,
         file: &Rc<File>,
         issues: &mut IssueTracker,
+        open_files: &OpenFiles,
         visited: &mut HashSet<PathBuf>,
-    ) -> Result<(), Box<dyn Error>> {
+    ) {
         let Some(file_full_path) = &file.full_path else {
             // Importing is only supported for "real" files (i.e. files that have a path)
             // That means no support for `import` with stdin/test strings
-            return Ok(());
+            return;
         };
         let mut entry_init_chunks = Vec::new();
         if let Some(init_section) = self.sections.get_mut("init") {
             // Swap `entry_init_chunks` and `init_section.chunks`
             entry_init_chunks = std::mem::replace(&mut init_section.chunks, entry_init_chunks);
         }
-        self.handle_imports(file_full_path, issues, visited)?;
+        self.handle_imports(file_full_path, issues, open_files, visited);
         if let Some(init_section) = self.sections.get_mut("init") {
             init_section.chunks.extend(entry_init_chunks);
         }
-        Ok(())
     }
 }
 
@@ -154,9 +184,9 @@ fn try_get_chunk_of_kind(
     if !line.contains_at_pos(section_kind, "@".len()) {
         return None;
     }
-    // Immediately following should be either a space or the end of the line
-    let next_char = line.char_at("@".len() + section_kind.len());
-    if !matches!(next_char, Some(' ') | None) {
+    // Immediately following should be either a whitespace (`isspace` in the official implementation) or the end of the line
+    let after_kind = line.substr("@".len() + section_kind.len()..);
+    if !after_kind.is_empty() && !after_kind.starts_with([' ', '\t', '\x0B', '\x0C', '\r']) {
         return None;
     }
     let params = get_params(section_kind, line, file, line_pos, issues);
@@ -234,11 +264,8 @@ fn warn_gfx_params(
     line: &RcSubString,
     issues: &mut IssueTracker,
 ) {
-    let splits = param_str
-        .split(' ')
-        .filter(|s| !s.is_empty())
-        .take_while(|split| !split.starts_with("//"));
-    let splits_count = splits.count();
+    // Params separated by tabs are reported in `lints/gfx_parameters.rs`
+    let splits_count = strip_comment(param_str).split_whitespace().count();
     if splits_count != 2 && splits_count != 0 {
         let location = Location {
             section: None,
@@ -260,8 +287,8 @@ fn parse_sections(
     file: &Rc<File>,
     issues: &mut IssueTracker,
     lexer_def: &LRNonStreamingLexerDef<lrlex::DefaultLexeme, u32>,
-) -> (HashMap<&'static str, Section>, Option<usize>) {
-    let mut sections = HashMap::new();
+) -> (IndexMap<&'static str, Section>, Option<usize>) {
+    let mut sections = IndexMap::new();
 
     // First section position is where Metas end
     let mut first_section_pos = None;

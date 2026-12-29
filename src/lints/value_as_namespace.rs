@@ -4,6 +4,18 @@ use crate::rcsubstring::RcSubString;
 use crate::section::Section;
 use crate::{IssueKind, Program, functions::ParamKind, issue::IssueTracker};
 
+/// Builtins that modify their argument, but that also accept any value (e.g. `atomic_set(buf[0], 1)`)
+const ACCEPTS_VALUES: [&str; 8] = [
+    "atomic_add",
+    "atomic_exch",
+    "atomic_set",
+    "atomic_setifequal",
+    "file_var",
+    "slider_next_chg",
+    "stack_exch",
+    "stack_pop",
+];
+
 /// Report value used as a namespace
 pub fn lint(program: &Program, issues: &mut IssueTracker) {
     for section in program.sections.values() {
@@ -22,6 +34,9 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 if !arg.is_ref || arg.is_str {
                     continue;
                 }
+                if fun.is_builtin && ACCEPTS_VALUES.contains(&fun.name.as_str()) {
+                    continue;
+                }
                 for param in param_potentials {
                     let param_is_value = matches!(
                         param.kind,
@@ -30,13 +45,11 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
 
                     let param_is_incorrect_arg =
                         param_is_incorrect_arg(param, fun_call, section, program);
-                    // Ignore file_var() because it can accept both a namespace or a value
                     let Some(declared_arg) = fun.args.get(param_index) else {
                         // Variadic argument
                         continue;
                     };
-                    if (param_is_value || param_is_incorrect_arg) && fun.name.as_str() != "file_var"
-                    {
+                    if param_is_value || param_is_incorrect_arg {
                         issues.add(
                             IssueKind::ArgMustBeNamespace,
                             &param.location,
@@ -112,6 +125,19 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(issues.has(&IssueKind::ArgMustBeNamespace));
+    }
+
+    #[test]
+    fn builtins_accepting_values() {
+        let source = indoc! {"
+            @init
+            function foo(a) ( stack_pop(a); a );
+            atomic_set(0[1], 1);
+            atomic_exch(0[1], 0[2]);
+            stack_exch(foo(1));
+        "};
+        let (_, issues) = File::lint_with_default_config(source);
+        assert!(!issues.has(&IssueKind::ArgMustBeNamespace));
     }
 
     #[test]

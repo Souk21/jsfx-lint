@@ -133,6 +133,8 @@ impl Chunk {
                     (1, 0)
                 })
         };
+        // Columns are in bytes, so don't stop in the middle of a character
+        let first_char = self.source.substr(lexeme_start..).chars().next();
         let location = Location {
             file: Rc::clone(&self.file),
             section: Some(section_kind),
@@ -140,7 +142,7 @@ impl Chunk {
                 start_line: self.line_pos + line,
                 end_line: self.line_pos + line,
                 start_column: offset + 1,
-                end_column: offset + 2,
+                end_column: offset + 1 + first_char.map_or(1, char::len_utf8),
             },
         };
         issues.add(

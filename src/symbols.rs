@@ -19,18 +19,18 @@ pub fn collect(first_pass: &mut FirstPass) -> GlobalScope {
         collect_section(init_sec, &None, &builtins, &mut scope);
     }
 
-    // Remove the @init section from the `HashMap`,
+    // Remove the @init section from the map (without reordering the others),
     // to be able to mutably borrow the other sections while having an `init_sec` immutable borrow
-    let init_sec = first_pass.sections.remove("init");
+    let init_sec = first_pass.sections.shift_remove("init");
 
     // Then collect symbols in all other sections
     for section in first_pass.sections.values_mut() {
         collect_section(section, &init_sec, &builtins, &mut scope);
     }
 
-    // Put back the @init section in the `HashMap`
+    // Put back the @init section first
     if let Some(init_sec) = init_sec {
-        first_pass.sections.insert("init", init_sec);
+        first_pass.sections.shift_insert(0, "init", init_sec);
     }
 
     scope

@@ -147,10 +147,6 @@ impl RcSubString {
         self.range.end - self.range.start
     }
 
-    pub fn char_at(&self, n: usize) -> Option<char> {
-        self.chars().nth(self.range.start + n)
-    }
-
     pub fn contains_at_pos(&self, string: &str, pos: usize) -> bool {
         let len = string.len();
         let start = pos;

@@ -37,8 +37,12 @@ impl Undetermined {
                 })
             }),
         };
+        let mut info = self.info.clone();
+        if let access::Kind::Write { value, .. } = &mut info.kind {
+            *value = fun.resolve_value(value);
+        }
         WithinFunction {
-            info: self.info.clone(),
+            info,
             var_kind,
             uuid,
             origin,

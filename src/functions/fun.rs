@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use crate::access::{Return, ReturnKind};
 use crate::context::MaybeContext;
 use crate::functions::{
     Arg, ArgIndex, Fun, ModifierKind, global_matches_arg, has_assignment_to_mem_access,
@@ -8,6 +9,7 @@ use crate::functions::{
 use crate::located_ast::LocatedAst;
 use crate::rcsubstring::RcSubString;
 use crate::scopes::FunScope;
+use crate::value::Value;
 use crate::{access, ast::Ast};
 use crate::{access::var_kind::VarKind, scopes::GlobalScope, section::Section};
 
@@ -54,6 +56,7 @@ impl Fun {
             uuid: *uuid,
             scope: FunScope::new(),
             has_side_effects,
+            is_hidden: false,
         })
     }
 
@@ -82,6 +85,13 @@ impl Fun {
             .unwrap_or_default()
             .iter()
             .map(|ret| ret.named_to_value(&fun_accesses))
+            .map(|ret| match &ret.kind {
+                ReturnKind::Value(value) => Return {
+                    kind: ReturnKind::Value(self.resolve_value(value)),
+                    ..ret
+                },
+                ReturnKind::Named(_) => ret,
+            })
             .collect();
         self.scope.returns = fun_returns;
         self.has_side_effects =
@@ -198,6 +208,16 @@ impl Fun {
                 accessible: bypass_global_modifier || self.global_var_is_accessible(variable),
             }
         }
+    }
+
+    /// Converts a value computed in this function to one that is valid outside of it
+    pub fn resolve_value(&self, value: &Value) -> Value {
+        value.resolve_names(&|name| {
+            matches!(
+                self.classify_variable(name, false),
+                VarKind::Global { accessible: true }
+            )
+        })
     }
 
     pub fn global_var_is_accessible(&self, identifier: &RcSubString) -> bool {
