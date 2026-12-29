@@ -46,6 +46,8 @@ pub mod file;
 mod first_pass;
 mod functions;
 mod grammar;
+#[cfg(test)]
+mod import_tests;
 pub mod issue;
 mod iterators;
 mod lints;

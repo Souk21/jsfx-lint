@@ -1,4 +1,9 @@
-use std::{collections::HashMap, error::Error, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    path::PathBuf,
+    rc::Rc,
+};
 
 use lrlex::LRNonStreamingLexerDef;
 
@@ -42,16 +47,31 @@ impl FirstPass {
         file: &Rc<File>,
         issues: &mut IssueTracker,
     ) -> Result<Self, Box<dyn Error>> {
+        // Each file is only imported once. Otherwise, files importing each other would never finish,
+        // and code imported through several paths would be duplicated.
+        let mut visited = HashSet::new();
+        if let Some(path) = &file.full_path {
+            visited.insert(File::canonical_path(path));
+        }
+        Self::from_file_with_visited(file, issues, &mut visited)
+    }
+
+    fn from_file_with_visited(
+        file: &Rc<File>,
+        issues: &mut IssueTracker,
+        visited: &mut HashSet<PathBuf>,
+    ) -> Result<Self, Box<dyn Error>> {
         let lexer_def = grammar::lexerdef();
         let mut first_pass = Self::new(file, &lexer_def, issues);
-        first_pass.follow_imports(file, issues)?;
+        first_pass.follow_imports(file, issues, visited)?;
         Ok(first_pass)
     }
 
-    pub fn handle_imports(
+    fn handle_imports(
         &mut self,
         file_full_path: &str,
         issues: &mut IssueTracker,
+        visited: &mut HashSet<PathBuf>,
     ) -> Result<(), Box<dyn Error>> {
         for meta in &self.metas {
             let Meta::Import {
@@ -61,9 +81,10 @@ impl FirstPass {
             else {
                 continue;
             };
-            let import_result = File::find_import(file_full_path, import_path)?;
+            let import_result = File::find_import(file_full_path, import_path, visited)?;
             let imported_file = match import_result {
-                FindImportResult::Found(path) => path,
+                FindImportResult::Found(file) => file,
+                FindImportResult::AlreadyImported => continue,
                 FindImportResult::NotFound => {
                     issues.add(
                         IssueKind::ImportNotFound,
@@ -73,7 +94,7 @@ impl FirstPass {
                     continue;
                 }
             };
-            let imported = Self::from_file_recursive(&imported_file, issues)?;
+            let imported = Self::from_file_with_visited(&imported_file, issues, visited)?;
             for (kind, section) in imported.sections {
                 match kind {
                     "init" => {
@@ -101,6 +122,7 @@ impl FirstPass {
         &mut self,
         file: &Rc<File>,
         issues: &mut IssueTracker,
+        visited: &mut HashSet<PathBuf>,
     ) -> Result<(), Box<dyn Error>> {
         let Some(file_full_path) = &file.full_path else {
             // Importing is only supported for "real" files (i.e. files that have a path)
@@ -112,7 +134,7 @@ impl FirstPass {
             // Swap `entry_init_chunks` and `init_section.chunks`
             entry_init_chunks = std::mem::replace(&mut init_section.chunks, entry_init_chunks);
         }
-        self.handle_imports(file_full_path, issues)?;
+        self.handle_imports(file_full_path, issues, visited)?;
         if let Some(init_section) = self.sections.get_mut("init") {
             init_section.chunks.extend(entry_init_chunks);
         }

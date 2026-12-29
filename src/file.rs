@@ -1,6 +1,7 @@
 #[cfg(test)]
 use crate::{issue::IssueTracker, program::Program};
 use crate::{preprocessor, rcsubstring::RcSubString};
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::process::Stdio;
 use std::rc::Rc;
@@ -28,6 +29,8 @@ pub enum FindImportRealPathResult {
 }
 pub enum FindImportResult {
     Found(Rc<File>),
+    /// The file is the entry file, or was already imported (directly or not)
+    AlreadyImported,
     NotFound,
 }
 
@@ -84,14 +87,24 @@ impl File {
         (program, issues)
     }
 
+    /// Identifies a file on disk, however its path is written (`a/../b`, symlinks, ...)
+    pub fn canonical_path(path: &str) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
+    }
+
+    /// Finds and loads an import, unless it's in `visited` (canonical paths). Adds it to `visited`.
     pub fn find_import(
         fx_path: &str,
         import_path: &str,
+        visited: &mut HashSet<PathBuf>,
     ) -> Result<FindImportResult, Box<dyn Error>> {
         let found_import_path = Self::find_import_real_path(fx_path, import_path);
         let FindImportRealPathResult::Found(full_path) = found_import_path else {
             return Ok(FindImportResult::NotFound);
         };
+        if !visited.insert(Self::canonical_path(&full_path)) {
+            return Ok(FindImportResult::AlreadyImported);
+        }
         Ok(FindImportResult::Found(Rc::new(Self::from_filesystem(
             full_path,
             import_path.to_string(),
