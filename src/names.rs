@@ -40,7 +40,7 @@ pub trait Declarations {
 }
 
 /// What a relative name is relative to
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Namespace {
     Global,
     This,
@@ -243,15 +243,21 @@ fn find_namespace(
 fn is_global_accessible(identifier: &str, function: &impl Declarations) -> bool {
     !function.restricts_globals()
         || function.declared().any(|(kind, declared)| match kind {
-            // Only the children of `foo*`
-            DeclaredAs::Global { is_namespace: true } => {
-                is_same_or_child(identifier, declared) && identifier.len() > declared.len()
+            DeclaredAs::Global { is_namespace } => {
+                is_in_global_modifier(identifier, declared, is_namespace)
             }
-            DeclaredAs::Global {
-                is_namespace: false,
-            } => identifier.eq_ignore_ascii_case(declared),
             _ => false,
         })
+}
+
+/// Whether a name in `global()` gives access to `identifier`. `is_namespace` if it's followed by a `*`.
+pub fn is_in_global_modifier(identifier: &str, declared: &str, is_namespace: bool) -> bool {
+    if is_namespace {
+        // Only the children of `foo*`
+        is_same_or_child(identifier, declared) && identifier.len() > declared.len()
+    } else {
+        identifier.eq_ignore_ascii_case(declared)
+    }
 }
 
 impl RelativeName {
@@ -346,52 +352,71 @@ fn parent(name: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// Full names of the namespaces of a function, during a call
-#[derive(Debug, Default)]
+/// Full names of the namespaces of a function, during a call. `None` for the ones that are not known, because they depend on
+/// the call of the calling function.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct Namespaces {
-    this: String,
-    params: Vec<String>,
+    this: Option<String>,
+    params: Vec<Option<String>>,
 }
 
 impl Namespaces {
-    /// `self` are the ones of the caller, or the default ones outside of functions. `params` are only set for the ones that
+    /// `self` are the ones of the caller, or the default ones if they are not known. `params` are only set for the ones that
     /// are namespaces.
     pub fn enter(&self, call: &RelativeName, params: &[Option<RelativeName>]) -> Self {
         let mut this = self.full_name(call);
-        // The name of the function is kept if there is nothing before it
-        if let Some(dot) = this.rfind('.').filter(|dot| *dot > 0) {
+        if let Some(this) = &mut this
+            // The name of the function is kept if there is nothing before it
+            && let Some(dot) = this.rfind('.').filter(|dot| *dot > 0)
+        {
             this.truncate(dot);
         }
         Self {
             this,
             params: params
                 .iter()
-                .map(|param| {
-                    param
-                        .as_ref()
-                        .map(|param| self.full_name(param))
-                        .unwrap_or_default()
-                })
+                .map(|param| param.as_ref().and_then(|param| self.full_name(param)))
                 .collect(),
         }
     }
 
+    /// Same as `enter`, without the namespaces that don't depend on the ones of the caller
+    pub fn enter_relative(&self, call: &RelativeName, params: &[Option<RelativeName>]) -> Self {
+        let mut entered = self.enter(call, params);
+        if call.namespace == Namespace::Global {
+            entered.this = None;
+        }
+        for (full_name, param) in entered.params.iter_mut().zip(params) {
+            if param
+                .as_ref()
+                .is_some_and(|param| param.namespace == Namespace::Global)
+            {
+                *full_name = None;
+            }
+        }
+        entered
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.this.is_none() && self.params.iter().all(Option::is_none)
+    }
+
     /// Without the `#` of strings
-    pub fn full_name(&self, relative: &RelativeName) -> String {
+    pub fn full_name(&self, relative: &RelativeName) -> Option<String> {
         let mut namespace = match relative.namespace {
             Namespace::Global => "",
-            Namespace::This => &self.this,
-            Namespace::Param(index) => self.params.get(index).map_or("", String::as_str),
+            Namespace::This => self.this.as_deref()?,
+            Namespace::Param(index) => self.params.get(index)?.as_deref()?,
         };
         let (dots, name) = split_leading_dots(&relative.name);
         for _ in 0..dots.len() {
             namespace = parent(namespace);
         }
         if relative.name.is_empty() {
-            return namespace.to_string();
+            return Some(namespace.to_string());
         }
         let dot = if namespace.is_empty() { "" } else { "." };
-        format!("{namespace}{dot}{name}")
+        Some(format!("{namespace}{dot}{name}"))
     }
 }
 

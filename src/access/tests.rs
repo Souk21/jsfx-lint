@@ -545,3 +545,51 @@ fn origin() {
     assert!(matches!(bob_access.origin, Origin::This(uuid) if uuid == foo_access.uuid));
     assert!(matches!(top_access.origin, Origin::This(uuid) if uuid == foo_access.uuid));
 }
+
+fn accesses_of(source: &str, variable: &str) -> usize {
+    let (program, _) = File::lint_with_default_config(source);
+    let variable = program.scope.variables.get(variable);
+    variable.map_or(0, |variable| variable.accesses.len())
+}
+
+#[test]
+fn functions_are_visited_once_per_section() {
+    let calls = "g(); ".repeat(50);
+    let functions = format!("@init\nfunction f() (a = 1; 0); function g() (f(); f());\n{calls}");
+    assert_eq!(accesses_of(&functions, "a"), 1);
+    assert_eq!(
+        accesses_of(&format!("{functions}\n@block\n{calls}"), "a"),
+        2
+    );
+    // Its accesses are different if it may not run
+    assert_eq!(
+        accesses_of(&format!("{functions}\n@block\nspl0 ? g(); g();"), "a"),
+        3
+    );
+}
+
+#[test]
+fn accesses_through_namespaces_are_merged() {
+    // The number of ways to reach the first function doubles each time
+    let mut source = String::from("@init\nfunction f0(p*) (this.a = 1; p.b = 1; g = 1; 0);\n");
+    for i in 1..60 {
+        let called = i - 1;
+        source += &format!("function f{i}(p*) (this.f{called}(p); this.f{called}(p));\n");
+    }
+    source += "x.y.f59(z);\n";
+    assert_eq!(accesses_of(&source, "x.y.a"), 1);
+    assert_eq!(accesses_of(&source, "z.b"), 1);
+    assert_eq!(accesses_of(&source, "g"), 1);
+}
+
+#[test]
+fn long_chain_of_functions() {
+    // Runs in a thread with the default stack size (2 MiB)
+    let mut source = String::from("@init\nfunction f0() (this.a = 1; b = 1; 0);\n");
+    for i in 1..2000 {
+        source += &format!("function f{i}() (this.f{}());\n", i - 1);
+    }
+    source += "x.f1999();\n";
+    assert_eq!(accesses_of(&source, "x.a"), 1);
+    assert_eq!(accesses_of(&source, "b"), 1);
+}

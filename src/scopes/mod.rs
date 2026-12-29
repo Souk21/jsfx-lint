@@ -1,4 +1,3 @@
-mod fun_scope;
 mod global_scope;
 
 use crate::access;
@@ -15,9 +14,16 @@ pub struct GlobalScope {
     pub builtin_vars: HashMap<String, Rc<BuiltinVar>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct FunScope {
-    pub accesses: Vec<access::WithinFunction>,
+    /// In the order of the code. The ones of the called functions are only included if they go through the namespaces of the
+    /// call.
+    pub accesses: Vec<access::Access>,
+    pub calls: Vec<access::through_call::Call>,
+    /// Including the ones of the called functions
+    pub writes: Vec<access::through_call::Write>,
+    /// Whether some accesses are relative to `this` or to a parameter
+    pub uses_namespaces: bool,
     /// Returns of the function. All `Return` here are `ReturnKind::Value`
     pub returns: Vec<Return>,
 }

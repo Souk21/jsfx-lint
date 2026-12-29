@@ -505,7 +505,7 @@ fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
                         name: RcSubString::from_str(#name),
                         args: vec![#(#args),*],
                         context: #contexts,
-                        scope: FunScope::new(),
+                        scope: FunScope::default(),
                         has_side_effects: #has_side_effects,
                         is_hidden: #is_hidden,
                     })

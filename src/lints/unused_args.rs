@@ -12,7 +12,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 .scope
                 .accesses
                 .iter()
-                .filter(|access::WithinFunction { var_kind, .. }| {
+                .filter(|access::Access { var_kind, .. }| {
                     matches!(var_kind, VarKind::Arg { .. } | VarKind::RefArg { .. })
                 })
                 .collect();
@@ -20,7 +20,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                 let mut read = false;
                 let mut written = false;
                 for access in &arg_accesses {
-                    let access::WithinFunction {
+                    let access::Access {
                         var_kind: VarKind::RefArg { arg_index, .. } | VarKind::Arg { arg_index, .. },
                         ..
                     } = access

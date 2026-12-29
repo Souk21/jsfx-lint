@@ -127,7 +127,7 @@ fn check_fun_def(
 fn report(
     fun_def: &Rc<Fun>,
     issues: &mut IssueTracker,
-    fun_access: &access::WithinFunction,
+    fun_access: &access::Access,
     is_read_access: bool,
     global_access_referring_to_origin: &[&access::TopLevel],
 ) {

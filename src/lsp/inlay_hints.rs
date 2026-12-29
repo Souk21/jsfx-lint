@@ -394,7 +394,8 @@ mod tests {
     fn written_once() {
         check("@init\nSIZE = 512;\nx = size{512} + spl0[SIZE{512}];\n");
         check("@init\na = 0x10;\nb = -(a{16} + 2) * 3;\n@sample\nspl0 = b{-54};\n");
-        check("@init\na = 1;\nb = a{1} ? 2 : 3;\n@block\nc = b;\n");
+        check("@init\na = 1;\nb = a{1} ? 2 : 3;\n@block\nc = b{2};\n");
+        check("@init\nb = spl0 ? 2 : 3;\n@block\nc = b;\n");
         check("@init\nb = spl0 ? 2 : 2;\n@block\nc = b{2};\n");
         check("@init\na = b = 2;\n@block\nspl0 = a{2} + b{2};\n");
         check("@init\na = $pi;\nx = a{≈ 3.14159};\n");

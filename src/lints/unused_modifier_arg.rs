@@ -1,6 +1,6 @@
 use crate::access::var_kind::VarKind;
 use crate::functions::{Depth, Fun, Modifier, ModifierKind};
-use crate::names::{Namespace, is_same_or_child};
+use crate::names::{Namespace, is_in_global_modifier, is_same_or_child};
 use crate::section::Section;
 use crate::{IssueKind, Program, issue::IssueTracker};
 
@@ -74,20 +74,13 @@ fn unused_in_global_mods(
     section: &Section,
     issues: &mut IssueTracker,
 ) {
-    // Globals are unused if they are not read or written to
+    // Globals are unused if the code of the function doesn't name them. The modifier has no effect on the functions it calls.
     for modifier in modifiers {
         for arg in &modifier.args {
             let is_accessed = fun.scope.accesses.iter().any(|access| {
-                if !matches!(&access.var_kind, VarKind::Global { .. }) {
-                    return false;
-                }
-                let is_ref = arg.is_ref
-                    && access
-                        .info
-                        .accessed_as
-                        .to_lower()
-                        .starts_with(arg.name.to_lower());
-                is_ref || access.info.accessed_as.to_lower() == arg.name.to_lower()
+                !access.is_through_call
+                    && matches!(access.var_kind, VarKind::Global { .. })
+                    && is_in_global_modifier(&access.info.accessed_as, &arg.name, arg.is_ref)
             });
             if is_accessed {
                 continue;
@@ -101,11 +94,7 @@ fn unused_in_global_mods(
                 fun_call.target.namespace == Namespace::Global
                     && parent_fun == fun.uuid
                     && fun_call.accessed_as.contains('.')
-                    && if arg.is_ref {
-                        is_same_or_child(&fun_call.accessed_as, &arg.name)
-                    } else {
-                        fun_call.accessed_as.eq_ignore_ascii_case(&arg.name)
-                    }
+                    && is_in_global_modifier(&fun_call.accessed_as, &arg.name, arg.is_ref)
             });
 
             if fun_match {
@@ -304,6 +293,39 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(!issues.has(&IssueKind::UnusedModifierArg));
+    }
+
+    #[test]
+    fn global_only_used_by_called_function() {
+        let is_unused = |modifier: &str, body: &str| {
+            let source = format!(
+                "@init\nfunction f() ( Foo.bar = 1; );\nfunction set() ( this.x = 1; );\nfunction clear(o*) ( o.x = 0; );\nfunction g() {modifier} ( {body} );\n"
+            );
+            let (_, issues) = File::lint_with_default_config(&source);
+            issues.has(&IssueKind::UnusedModifierArg)
+        };
+        // The modifier has no effect on the called function
+        assert!(is_unused("global(foo.bar)", "f();"));
+        assert!(is_unused("global(foo*)", "f();"));
+        assert!(!is_unused("global(foo.bar)", "f(); foo.bar = 2;"));
+        // Same for what it accesses through its namespaces
+        assert!(is_unused("global(a.set, a.x)", "a.set();"));
+        assert!(!is_unused("global(a.set)", "a.set();"));
+        assert!(is_unused("global(a, a.x)", "clear(a);"));
+        assert!(!is_unused("global(a)", "clear(a);"));
+    }
+
+    #[test]
+    fn global_namespace() {
+        let is_unused = |name: &str| {
+            let source = format!("@init\nfunction f() global(foo*) ( {name} = 1; );\n");
+            let (_, issues) = File::lint_with_default_config(&source);
+            issues.has(&IssueKind::UnusedModifierArg)
+        };
+        assert!(!is_unused("Foo.bar"));
+        // `foo*` doesn't give access to these
+        assert!(is_unused("foo"));
+        assert!(is_unused("foobar"));
     }
 
     #[test]

@@ -33,17 +33,12 @@ impl GlobalScope {
             .map_or(IsBuiltin::None, IsBuiltin::BuiltIn)
     }
 
-    pub fn add_access(&mut self, access: &access::Undetermined, section_kind: &'static str) {
-        let to_add = access::TopLevel {
-            origin: access.origin.clone(),
-            info: access.info.clone(),
-            section: section_kind,
-        };
-        let name = &to_add.info.accessed_as;
+    pub fn add_access(&mut self, access: access::TopLevel) {
+        let name = &access.info.accessed_as;
         self.variables
             .entry(name.to_lower().to_string())
             .or_insert_with(|| Variable::new(name))
             .accesses
-            .push(to_add);
+            .push(access);
     }
 }

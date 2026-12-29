@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     File,
+    access::walker::Unreachable,
     functions::{Fun, FunCall},
     grammar,
     located_ast::LocatedAst,
@@ -18,9 +19,10 @@ pub struct Section {
     pub kind: &'static str,
     pub chunks: Vec<Chunk>,
     pub fun_defs: Vec<Rc<Fun>>,
-    pub uuid_to_fun_defs: HashMap<Uuid, Rc<Fun>>,
     pub fun_calls: Vec<Rc<FunCall>>,
     pub uuid_to_fun_calls: HashMap<Uuid, Rc<FunCall>>,
+    /// Including the code of the functions
+    pub unreachable: Vec<Unreachable>,
 }
 
 #[derive(Debug)]
@@ -39,9 +41,9 @@ impl Section {
             kind,
             chunks: Vec::new(),
             fun_defs: Vec::new(),
-            uuid_to_fun_defs: HashMap::new(),
             fun_calls: Vec::new(),
             uuid_to_fun_calls: HashMap::new(),
+            unreachable: Vec::new(),
         }
     }
 

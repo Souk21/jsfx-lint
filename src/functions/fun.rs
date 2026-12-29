@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
-use crate::access::{Return, ReturnKind};
+use crate::access::through_call;
+use crate::access::var_kind::VarKind;
 use crate::context::MaybeContext;
 use crate::functions::{Arg, Fun, ModifierKind, has_assignment_to_mem_access};
 use crate::located_ast::LocatedAst;
@@ -9,7 +10,6 @@ use crate::rcsubstring::RcSubString;
 use crate::scopes::FunScope;
 use crate::value::Value;
 use crate::{access, ast::Ast};
-use crate::{access::var_kind::VarKind, scopes::GlobalScope, section::Section};
 
 use super::FunCall;
 
@@ -45,54 +45,38 @@ impl Fun {
             location: Some(identifier.location.clone()),
             is_builtin: false,
             uuid: *uuid,
-            scope: FunScope::new(),
+            scope: FunScope::default(),
             // Same
             has_side_effects: false,
             is_hidden: false,
         })
     }
 
+    /// Returns the code of the function that never runs
     pub fn finish_setup(
         &mut self,
         body: &LocatedAst,
-        section: &Section,
+        context: access::walker::Context,
         fun_calls_in_this_fn: &Vec<Rc<FunCall>>,
-        scope: &GlobalScope,
-    ) {
-        // Get accesses and returns from function body
-        let mut fun_accesses = Vec::new();
-        let fun_returns = access::get_accesses(body, &mut fun_accesses, section);
-        for access in &fun_accesses {
-            self.scope.add_access(access.to_within_function(&*self));
-        }
-        // Function returns need to be marked as read in the function here,
-        // because an identifier as the last expression of a compound statement is not automatically marked as a read.
-        let mut return_accesses = Vec::new();
-        access::fun_returns_to_read_accesses(&fun_returns, &mut return_accesses);
-        for fun_return in return_accesses {
-            self.scope.add_access(fun_return.to_within_function(&*self));
-        }
-        // Transform potential Return::Named to Return::Value, as `function.returns` needs to be Return::Value
-        let fun_returns: Vec<_> = fun_returns
-            .unwrap_or_default()
-            .iter()
-            .map(|ret| ret.named_to_value(&fun_accesses))
-            .map(|ret| match &ret.kind {
-                ReturnKind::Value(value) => Return {
-                    kind: ReturnKind::Value(self.resolve_value(value)),
-                    ..ret
-                },
-                ReturnKind::Named(_) => ret,
-            })
-            .collect();
-        self.scope.returns = fun_returns;
+    ) -> Vec<access::walker::Unreachable> {
+        let walker = access::walker::Walker::new(context, Some(&*self));
+        let (found, unreachable, returns, state) = walker.walk_body(body);
         self.has_side_effects = has_assignment_to_mem_access(body)
             || fun_calls_in_this_fn
                 .iter()
                 .filter_map(|fun_call| fun_call.fun.as_ref())
                 .any(|fun| fun.has_side_effects)
-            || fun_accesses.iter().any(|access| access.info.is_write());
-        self.context = super::context::collect(fun_calls_in_this_fn, &scope.builtin_vars, &*self);
+            || found.accesses.iter().any(|access| access.info.is_write());
+        self.scope = FunScope {
+            uses_namespaces: through_call::uses_namespaces(&found.accesses),
+            writes: through_call::collect_writes(&found.accesses, state, self),
+            accesses: found.accesses,
+            calls: found.calls,
+            returns,
+        };
+        self.context =
+            super::context::collect(fun_calls_in_this_fn, &context.scope.builtin_vars, &*self);
+        unreachable
     }
 
     pub fn get_arg(&self, index: usize) -> Option<&Arg> {

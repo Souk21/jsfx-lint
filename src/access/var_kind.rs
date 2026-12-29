@@ -1,6 +1,6 @@
 use crate::rcsubstring::RcSubString;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum VarKind {
     TempString,
     /// `this`, or a name that starts with `this.`

@@ -1,7 +1,10 @@
+use crate::access::through_call::EffectsCache;
+use crate::access::walker::{Context, Walker};
 use crate::ast::Ast;
 use crate::iterators::ast_walk::AstWalk;
 use crate::located_ast::LocatedAst;
-use crate::{IssueKind, Program, access, issue::IssueTracker};
+use crate::section::Section;
+use crate::{IssueKind, Program, issue::IssueTracker};
 pub fn lint(program: &Program, issues: &mut IssueTracker) {
     for section in program.sections.values() {
         for chunk in &section.chunks {
@@ -63,14 +66,7 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
                         | Ast::Cmp { .. } => {
                             // Expression has side effects if it has `write` accesses
                             // Or if it calls functions with side effects
-                            let mut accesses = Vec::new();
-                            access::get_accesses(expression, &mut accesses, section);
-                            if accesses
-                                .iter()
-                                .filter(|access| access.info.is_write())
-                                .count()
-                                != 0
-                            {
+                            if writes_variables(expression, section, program) {
                                 continue;
                             }
                             let calls_with_side_effects = AstWalk::new(expression).any(|child| {
@@ -101,6 +97,18 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             }
         }
     }
+}
+
+/// Without the ones that are written by functions of the effect
+fn writes_variables(expression: &LocatedAst, section: &Section, program: &Program) -> bool {
+    let context = Context {
+        section,
+        scope: &program.scope,
+        metas: &program.metas,
+        effects: &EffectsCache::default(),
+    };
+    let (found, _) = Walker::new(context, None).walk_top_level(expression);
+    found.accesses.iter().any(|access| access.info.is_write())
 }
 
 #[cfg(test)]
