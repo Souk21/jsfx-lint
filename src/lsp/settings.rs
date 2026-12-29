@@ -65,21 +65,6 @@ impl HintSettings {
     }
 }
 
-/// What is shown on hover, except the live values
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HoverSettings {
-    /// The objects that `this` refers to
-    pub this_objects: bool,
-}
-
-impl HoverSettings {
-    pub fn new(settings: Option<&Value>) -> Self {
-        Self {
-            this_objects: is_enabled(settings, "thisObjects"),
-        }
-    }
-}
-
 /// What is shown above the code
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LensSettings {
@@ -105,7 +90,7 @@ fn is_enabled(settings: Option<&Value>, name: &str) -> bool {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{HintKind, HintSettings, HoverSettings, LensSettings};
+    use super::{HintKind, HintSettings, LensSettings};
 
     #[test]
     fn enabled_by_default() {
@@ -117,7 +102,6 @@ mod tests {
             json!({"pins": true}),
         ] {
             assert_eq!(HintSettings::new(Some(&settings)), all);
-            assert!(HoverSettings::new(Some(&settings)).this_objects);
             assert!(LensSettings::new(Some(&settings)).references);
         }
         assert_eq!(HintSettings::new(None), all);
@@ -132,7 +116,7 @@ mod tests {
         let manifest: Value = serde_json::from_str(manifest).unwrap();
         let settings = &manifest["contributes"]["configuration"]["properties"];
         let found = settings.as_object().unwrap().iter().filter(|(name, _)| {
-            ["inlayHints", "hover", "codeLens"]
+            ["inlayHints", "codeLens"]
                 .iter()
                 .any(|group| name.starts_with(&format!("jsfx-plus.{group}.")))
         });
@@ -147,7 +131,6 @@ mod tests {
             .iter()
             .map(|kind| format!("jsfx-plus.inlayHints.{}", kind.name()))
             .collect();
-        expected.push("jsfx-plus.hover.thisObjects".to_string());
         expected.push("jsfx-plus.codeLens.references".to_string());
         expected.sort();
         assert_eq!(found, expected);

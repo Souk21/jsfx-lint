@@ -1,10 +1,11 @@
-//! Finds the variables of an object that are used by the methods called on it, e.g. `obj.a` if `obj.set()` uses `this.a`
+//! Finds the variables of an object that are used by the functions that are called on it, or that receive it. For example, `obj.a`
+//! if `obj.set()` uses `this.a`, or if `init(obj)` uses `p.a` and has a `p*` parameter.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ptr;
 
 use super::code::{Call, Code, Function, Name};
-use super::symbol::find_callable;
+use super::symbol::{find_callable, on_this, params_of, resolve_namespace_arg};
 use crate::names::{
     FoundFunction, Namespace, Namespaces, RelativeName, Resolution, finish_call, is_same_or_child,
     resolve_call, resolve_variable,
@@ -17,7 +18,7 @@ const MAX_VISITS: usize = 20_000;
 /// Name of `this`, or of the parameter, when the object on which the function is called is not known. No global can have it.
 const UNKNOWN_OBJECT: &str = "this";
 
-/// Function that is called on an object
+/// Function that is called on an object, or with an object as a parameter
 pub struct Visit<'a> {
     pub code: &'a Code,
     pub function: &'a Function,
@@ -25,7 +26,7 @@ pub struct Visit<'a> {
 }
 
 impl<'a> Visit<'a> {
-    /// The variables that are relative to the object, with their full name
+    /// The variables that are relative to the objects, with their full name
     fn members(&self) -> impl Iterator<Item = (&'a Name, bool, String)> {
         self.function.members.iter().filter_map(|name| {
             let relative = relative_variable(&name.text, Some(self.function))?;
@@ -45,8 +46,9 @@ fn relative_variable(identifier: &str, function: Option<&Function>) -> Option<Re
     }
 }
 
-/// Goes through the methods, from the calls that are relative to `root`: the global objects, the `this` of any function, or
-/// a parameter of `scope`. If `object` is set, the ones that can't change its variables are skipped.
+/// Goes through the functions, from the calls that use something relative to `root`, as their object or as a parameter: the
+/// global objects, the `this` of any function, or a parameter of `scope`. If `object` is set, the ones that can't change its
+/// variables are skipped.
 ///
 /// If it's `this` itself, only the calls of `scope` are followed: the other functions are only visited, as their objects can
 /// have thousands of variables.
@@ -128,7 +130,8 @@ impl<'a> Walker<'a, '_> {
         }
     }
 
-    /// Enters the functions called by `caller`, either on globals, or on something that is relative to it
+    /// Enters the functions called by `caller`, either with globals, or with something that is relative to it. These can be the
+    /// objects on which they are called, or their parameters.
     fn enter_calls(
         &mut self,
         code: &'a Code,
@@ -139,17 +142,28 @@ impl<'a> Walker<'a, '_> {
         for call in caller.map_or(&code.calls, |caller| &caller.calls) {
             let mut relative = resolve_call(&RcSubString::from_str(&call.name.text), caller);
             finish_call(&mut relative, caller);
-            if (relative.namespace == Namespace::Global) != on_globals {
-                continue;
-            }
-            let Some(full_name) = namespaces.full_name(&relative) else {
-                continue;
+            let object = self.object;
+            let enter = |args: &[Option<RelativeName>]| {
+                let mut entered = if on_globals {
+                    // The ones of `namespaces` are not known
+                    namespaces.enter(&relative, args)
+                } else {
+                    namespaces.enter_relative(&relative, args)
+                };
+                if let Some(object) = object {
+                    // The object, one of its parents, or one of its children
+                    entered.retain(|other| {
+                        is_same_or_child(other, object) || is_same_or_child(object, other)
+                    });
+                }
+                Some(entered).filter(|entered| !entered.is_empty())
             };
-            // The object, one of its parents, or one of its children
-            let this = parent(&full_name);
-            let is_related =
-                |object| is_same_or_child(this, object) || is_same_or_child(object, this);
-            if !self.object.is_none_or(is_related) {
+            let args = call.args.iter();
+            let mut args: Vec<_> = args
+                .map(|arg| resolve_namespace_arg(arg.as_deref()?, caller))
+                .collect();
+            // Before finding the function, which is slow
+            if enter(&args).is_none() {
                 continue;
             }
             let codes = self.codes;
@@ -160,20 +174,27 @@ impl<'a> Walker<'a, '_> {
                     FoundFunction::None => None,
                 }
             });
-            if let Some((code, function)) = target {
-                self.push(code, function, namespaces.enter(&relative, &[]));
+            let Some((code, function)) = target else {
+                continue;
+            };
+            let params = params_of(function);
+            for (idx, arg) in args.iter_mut().enumerate() {
+                if !params
+                    .get(idx)
+                    .is_some_and(|(_, is_namespace)| *is_namespace)
+                {
+                    *arg = None;
+                }
+            }
+            if let Some(entered) = enter(&args) {
+                self.push(code, function, entered);
             }
         }
     }
 }
 
-/// Name of the object on which a method is called
-fn parent(name: &str) -> &str {
-    name.rsplit_once('.').map_or(name, |(object, _)| object)
-}
-
-/// Finds the variables of `object` used by its methods, or by any function if it's relative to `this`. `function` is the
-/// one that contains `object`. Returns each access with its name, relative to the object.
+/// Finds the variables of `object` used by its methods and by the functions that receive it, or by any function if it's
+/// relative to `this`. `function` is the one that contains `object`. Returns each access with its name, relative to the object.
 pub fn members_of<'a>(
     object: &str,
     function: Option<&Function>,
@@ -242,7 +263,7 @@ pub fn assignments_on_objects<'a>(
     function: &Function,
     codes: &[&'a Code],
 ) -> Vec<(&'a Code, &'a Name)> {
-    let Some(member) = relative_variable(&format!("this.{member}"), Some(function)) else {
+    let Some(member) = relative_variable(&on_this(member), Some(function)) else {
         return Vec::new();
     };
     let mut targets = HashSet::new();
@@ -254,14 +275,18 @@ pub fn assignments_on_objects<'a>(
             targets.insert(target.to_ascii_lowercase());
         }
         for (name, is_string, full_name) in visit.members() {
-            if name.is_assigned && !is_string {
+            if name.is_assigned && is_string == member.is_string {
                 assignments.push((visit.code, name, full_name));
             }
         }
     });
     let globals = codes.iter().flat_map(|code| {
         let assigned = code.globals.iter().filter(|name| name.is_assigned);
-        assigned.map(|name| (*code, name, name.text.clone()))
+        assigned.filter_map(|name| {
+            let string = name.text.strip_prefix('#');
+            let full_name = string.unwrap_or(&name.text).to_string();
+            (string.is_some() == member.is_string).then_some((*code, name, full_name))
+        })
     });
     let mut seen = HashSet::new();
     globals

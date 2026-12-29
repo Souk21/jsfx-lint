@@ -41,71 +41,71 @@
         "commands": [
             {
                 "command": "jsfx-plus.expandBlock",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Expand Preprocessor Block at Caret"
             },
             {
                 "command": "jsfx-plus.expandFile",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Expand Preprocessor Blocks in Entire File"
             },
             {
                 "command": "jsfx-plus.selectLiveInstance",
                 "category": "JSFX+",
-                "title": "Options"
+                "title": "Show Options"
             },
             {
                 "command": "jsfx-plus.showLiveViews",
-                "category": "JSFX",
-                "title": "Show JSFX+ Panel"
+                "category": "JSFX+",
+                "title": "Show Panel"
             },
             {
                 "command": "jsfx-plus.selectWatchedInstance",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Choose Instance"
             },
             {
                 "command": "jsfx-plus.clearRepl",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Clear REPL",
                 "icon": "$(clear-all)"
             },
             {
                 "command": "jsfx-plus.recompile",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Recompile",
                 "icon": "$(refresh)"
             },
             {
                 "command": "jsfx-plus.recompileVariables",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Recompile and Clear Variables"
             },
             {
                 "command": "jsfx-plus.recompileAll",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Recompile and Reset Everything"
             },
             {
                 "command": "jsfx-plus.play",
-                "category": "JSFX",
-                "title": "Play in REAPER (JSFX+)",
+                "category": "JSFX+",
+                "title": "Play in REAPER",
                 "icon": "$(play)"
             },
             {
                 "command": "jsfx-plus.stop",
-                "category": "JSFX",
-                "title": "Stop in REAPER (JSFX+)",
+                "category": "JSFX+",
+                "title": "Stop in REAPER",
                 "icon": "$(debug-stop)"
             },
             {
                 "command": "jsfx-plus.togglePlay",
-                "category": "JSFX",
-                "title": "Play/Stop in REAPER (JSFX+)"
+                "category": "JSFX+",
+                "title": "Play/Stop in REAPER"
             },
             {
                 "command": "jsfx-plus.restart",
-                "category": "JSFX",
+                "category": "JSFX+",
                 "title": "Restart Language Server"
             }
         ],
@@ -352,11 +352,34 @@
                     "scope": "machine",
                     "markdownDescription": "Show the values of variables on hover, from the effects that are running in REAPER. It needs JSFX+, the modified JSFX library. This creates `~/.jsfx-live`, which makes REAPER listen for local connections. Turning it off deletes it."
                 },
-                "jsfx-plus.recompileOnSave": {
+                "jsfx-plus.onSave": {
+                    "type": "string",
+                    "enum": [
+                        "nothing",
+                        "recompile",
+                        "clearVariables",
+                        "resetEverything"
+                    ],
+                    "enumItemLabels": [
+                        "Do Nothing",
+                        "Recompile",
+                        "Recompile and Clear Variables",
+                        "Recompile and Reset Everything"
+                    ],
+                    "markdownEnumDescriptions": [
+                        "The effects keep running the old code.",
+                        "Same as saving in the IDE of REAPER. This can reset the variables.",
+                        "Also clears the memory and runs `@init` again. Keeps the sliders.",
+                        "Also resets the sliders and `config:` options, **without a confirmation**. This changes the project that is open in REAPER."
+                    ],
+                    "default": "recompile",
+                    "scope": "machine",
+                    "markdownDescription": "What to do when a file is saved, with the effects that use it in REAPER. Auto save is ignored. It only works if `#jsfx-plus.liveValues#` is on."
+                },
+                "jsfx-plus.statusBar.transport": {
                     "type": "boolean",
                     "default": true,
-                    "scope": "machine",
-                    "markdownDescription": "When a file is saved, recompile the effects that use it in REAPER, like the IDE of REAPER does. This can reset their variables. Auto save is ignored. It only works if `#jsfx-plus.liveValues#` is on."
+                    "markdownDescription": "Show buttons to play and stop REAPER in the status bar. They are only visible if `#jsfx-plus.liveValues#` is on."
                 },
                 "jsfx-plus.inlayHints.constants": {
                     "type": "boolean",
@@ -392,11 +415,6 @@
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show the number of references above each function."
-                },
-                "jsfx-plus.hover.thisObjects": {
-                    "type": "boolean",
-                    "default": true,
-                    "markdownDescription": "Show which objects `this` refers to on hover."
                 },
                 "jsfx-plus.lints": {
                     "type": "object",

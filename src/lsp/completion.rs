@@ -788,6 +788,36 @@ mod tests {
     }
 
     #[test]
+    fn members_set_through_a_parameter() {
+        let source = "@init\nfunction init(o*, v) ( o.a = v; o.b.c = 1; #o.s = \"\"; );\ninit(obj, other);\n";
+        check(
+            &format!("{source}obj.|"),
+            &["obj.a", "obj.b.c"],
+            &["obj.s", "o.a"],
+        );
+        check(&format!("{source}obj.b.|"), &["obj.b.c"], &["obj.b.a"]);
+        check(&format!("{source}#obj.|"), &["#obj.s"], &["#obj.a"]);
+        check(&format!("{source}other.|"), &[], &["other.a"]);
+        check(
+            &format!("{source}function f() ( init(this.p, 1); this.p.| );"),
+            &["this.p.a"],
+            &["this.a"],
+        );
+    }
+
+    #[test]
+    fn strings_of_an_object() {
+        let source = "@init\nfunction f() ( #this.s = \"\"; this.a = 1; );\no.f();\n";
+        check(&format!("{source}#|"), &[], &["#this.s"]);
+        check(&format!("{source}#o.|"), &["#o.s"], &["#o.a"]);
+        check(
+            &format!("{source}function g() ( #this.| );"),
+            &["#this.s"],
+            &["#this.a"],
+        );
+    }
+
+    #[test]
     fn members_set_by_methods() {
         let source = "@init\nfunction set(x) ( this.val = x; );\nfunction init() instance(osc) ( osc.set(1); osc.phase = 0; this.set(2); );\nobj.init(); other.set(1);\n";
         check(

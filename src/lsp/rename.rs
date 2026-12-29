@@ -23,7 +23,9 @@ use lsp_types::{Position, Range as LspRange};
 use super::code::{
     Call, Code, Function, ListKind, Name, Slider, TokenKind, find_position, tokenize,
 };
-use super::symbol::{Document, Occurrence, OccurrenceKind, Place, find_callable};
+use super::symbol::{
+    Document, Occurrence, OccurrenceKind, Place, find_callable, params_of, resolve_namespace_arg,
+};
 use crate::BUILTIN_KEYWORDS;
 use crate::names::{
     FoundFunction, Namespace, Namespaces, RelativeName, Resolution, finish_call, resolve_call,
@@ -370,13 +372,6 @@ fn target_of(codes: &[&Code], source: &Source, idx: usize, count: usize) -> Opti
             }
         }
     }
-}
-
-fn params_of(function: &Function) -> &[(Name, bool)] {
-    let mut lists = function.lists.iter();
-    lists
-        .find(|list| list.kind == ListKind::Params)
-        .map_or(&[], |list| &list.names)
 }
 
 struct Start<'a> {
@@ -806,16 +801,8 @@ fn resolve_calls<'a>(
         let params = params_of(function).iter().zip(&call.args);
         let params = params
             .map(|((_, is_namespace), arg)| {
-                let arg = arg.as_ref().filter(|_| *is_namespace)?;
-                match resolve_variable(&RcSubString::from_str(arg), caller) {
-                    // Global strings are not namespaces
-                    Resolution::Relative { relative, .. }
-                        if !relative.is_string || relative.namespace != Namespace::Global =>
-                    {
-                        Some(relative)
-                    }
-                    _ => None,
-                }
+                let arg = arg.as_deref().filter(|_| *is_namespace)?;
+                resolve_namespace_arg(arg, caller)
             })
             .collect();
         Some(ResolvedCall {

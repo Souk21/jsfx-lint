@@ -11,7 +11,9 @@ use crate::iterators::lines::Lines;
 use crate::lexer::is_word_byte;
 use crate::line_table::LineTable;
 use crate::location::{LineCol, Location};
-use crate::names::{Declarations, DeclaredAs, Resolution, is_same_or_child, resolve_variable};
+use crate::names::{
+    Declarations, DeclaredAs, Namespace, Resolution, is_same_or_child, resolve_variable,
+};
 use crate::program::Program;
 use crate::rcsubstring::RcSubString;
 use crate::section::Chunk;
@@ -224,7 +226,8 @@ pub struct Function {
     /// Start of the body, or of the first token that can't be in a definition
     pub header_end: usize,
     pub end: usize,
-    /// Accesses to `this`, parameters, locals and instance variables, including their children (e.g. `this.foo`)
+    /// Accesses to `this`, parameters, locals and instance variables, including their children (e.g. `this.foo` and
+    /// `#this.foo`)
     pub members: Vec<Name>,
     pub calls: Vec<Call>,
     pub uses_instance: bool,
@@ -263,8 +266,12 @@ impl Function {
         })
     }
 
-    fn owns(&self, identifier: &str) -> bool {
-        is_same_or_child(identifier, "this") || self.declaration(identifier).is_some()
+    /// Whether an identifier is relative to `this`, or is a parameter, a local, an instance variable, or one of their children
+    pub fn owns(&self, identifier: &str) -> bool {
+        match resolve_variable(&RcSubString::from_str(identifier), Some(self)) {
+            Resolution::Own { .. } => true,
+            Resolution::Relative { relative, .. } => relative.namespace != Namespace::Global,
+        }
     }
 
     pub fn signature(&self) -> String {
@@ -404,8 +411,8 @@ impl Code {
             match &mut current {
                 Some((function, _)) if function.owns(token.text) => {
                     let is_this = token.is_word("this");
-                    function.uses_instance |=
-                        is_this || token.text.to_ascii_lowercase().starts_with("this.");
+                    let name = token.text.strip_prefix('#').unwrap_or(token.text);
+                    function.uses_instance |= is_same_or_child(name, "this");
                     if !is_call && !is_this {
                         function.members.push(Name::access(token, next));
                     }

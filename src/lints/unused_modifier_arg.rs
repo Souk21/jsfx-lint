@@ -129,7 +129,7 @@ fn unused_in_instance_mods(
                 };
                 let info = &access.info;
                 (info.is_write() || info.is_read())
-                    && info.accessed_as.to_lower().starts_with(arg.name.to_lower())
+                    && is_same_or_child(&info.accessed_as, &arg.name)
             });
             if is_accessed {
                 continue;
@@ -192,6 +192,21 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(issues.has(&IssueKind::UnusedModifierArg));
+    }
+
+    #[test]
+    fn instance_with_the_same_prefix() {
+        let unused_count = |modifier: &str, body: &str| {
+            let source = format!("@init\nfunction f() instance({modifier}) ( {body}; );\no.f();\n");
+            let (_, issues) = File::lint_with_default_config(&source);
+            issues.count(&IssueKind::UnusedModifierArg)
+        };
+        assert_eq!(unused_count("t tc", "tc = 1"), 1);
+        assert_eq!(unused_count("t tc", "tc.a = 1"), 1);
+        assert_eq!(unused_count("#t #tc", "#tc = \"\""), 1);
+        assert_eq!(unused_count("t tc", "T = tc"), 0);
+        assert_eq!(unused_count("t", "t.c = 1"), 0);
+        assert_eq!(unused_count("#t", "#t.c = \"\""), 0);
     }
 
     #[test]

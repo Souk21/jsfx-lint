@@ -50,7 +50,7 @@ use inlay_hints::ConstantValues;
 use live::{Live, LiveNames};
 use program_symbols::{Linked, ProgramSymbols, Programs, importers_of};
 use rename::Doubt;
-use settings::{HintSettings, HoverSettings, LensSettings};
+use settings::{HintSettings, LensSettings};
 use symbol::{Builtins, Document, Place};
 use watcher::{ImportWatcher, watch_files};
 use worker::{DocumentRequest, Event, Refreshes, RequestKind, Worker};
@@ -105,7 +105,6 @@ struct Shared<'a> {
 
 /// Settings that the main thread uses
 struct Settings {
-    hover: HoverSettings,
     lenses: LensSettings,
     /// Whether the client can show the references when a lens is clicked
     can_show_references: bool,
@@ -214,7 +213,6 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
         &completer,
         &builtins,
         Settings {
-            hover: HoverSettings::new(params.pointer("/initializationOptions/hover")),
             lenses: LensSettings::new(params.pointer("/initializationOptions/codeLens")),
             can_show_references: params
                 .pointer("/initializationOptions/showReferences")
@@ -303,15 +301,9 @@ fn handle_messages(
                 }
                 if request.method == HoverRequest::METHOD {
                     match serde_json::from_value(request.params) {
-                        Ok(params) => hover(
-                            request.id,
-                            params,
-                            builtins,
-                            &documents,
-                            shared,
-                            settings.hover,
-                            &live,
-                        ),
+                        Ok(params) => {
+                            hover(request.id, params, builtins, &documents, shared, &live)
+                        }
                         Err(error) => {
                             let code = ErrorCode::InvalidParams as i32;
                             let response = Response::new_err(request.id, code, error.to_string());
@@ -400,11 +392,9 @@ fn handle_messages(
                         }
                         Event::ConfigChanged {
                             live_values,
-                            hover,
                             lenses,
                             ..
                         } => {
-                            settings.hover = *hover;
                             settings.lenses = *lenses;
                             live.set_enabled(live_values.as_ref());
                         }
@@ -916,7 +906,6 @@ fn hover(
         programs,
         constants,
     }: Shared,
-    settings: HoverSettings,
     live: &Live,
 ) {
     let TextDocumentPositionParams {
@@ -939,9 +928,7 @@ fn hover(
                 found = hover::hover(&document, position, values);
             }
             // They are different in each program
-            if settings.this_objects {
-                hover::add_this_objects(&document, position, &mut objects);
-            }
+            hover::add_this_objects(&document, position, &mut objects);
             if live.is_enabled() {
                 live_names.add(&document, position);
             }
@@ -1100,7 +1087,6 @@ fn to_event(notification: Notification) -> Result<Option<Event>, serde_json::Err
             settings.map(|settings| Event::ConfigChanged {
                 lints: load_config(settings.get("lints")),
                 hints: HintSettings::new(settings.get("inlayHints")),
-                hover: HoverSettings::new(settings.get("hover")),
                 lenses: LensSettings::new(settings.get("codeLens")),
                 live_values: settings.get("liveValues").cloned(),
             })

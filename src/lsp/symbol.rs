@@ -1,5 +1,6 @@
 //! Finds which symbol an identifier refers to, from the names found by `code.rs`
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -7,7 +8,7 @@ use std::rc::Rc;
 use lsp_types::{Position, Range as LspRange};
 
 use super::code::{
-    Call, Code, Function, List, ListKind, Name, SectionRange, Slider, find_position, parse_code,
+    Call, Code, Function, ListKind, Name, SectionRange, Slider, find_position, parse_code,
     parse_sliders, split_sections, tokenize,
 };
 use super::position as lsp_position;
@@ -15,7 +16,10 @@ use super::program_symbols::Linked;
 use super::quick_fixes::is_accessible;
 use crate::functions::{Fun, match_arg_count};
 use crate::line_table::LineTable;
-use crate::names::{FoundFunction, FunctionSearch, is_same_or_child, resolve_call};
+use crate::names::{
+    FoundFunction, FunctionSearch, Namespace, RelativeName, Resolution, is_same_or_child,
+    resolve_call, resolve_variable,
+};
 use crate::options::{OptionInfo, find_option, option_names_in_metas};
 use crate::rcsubstring::RcSubString;
 use crate::variables::BuiltinVar;
@@ -66,8 +70,8 @@ pub enum Symbol<'a> {
     },
     /// Variable of the object on which a function is called
     Member {
-        /// Without the `this.`
-        member: &'a str,
+        /// Without the `this.`, e.g. `#foo` for `#this.foo`. See `on_this`.
+        member: Cow<'a, str>,
         /// If it's from an `instance()` modifier
         declaration: Option<&'a Name>,
         function: &'a Function,
@@ -330,6 +334,30 @@ impl<'a> Document<'a> {
         next() == Some(true)
     }
 
+    /// Code between the `[]` after the name at the cursor, if they are closed
+    pub fn index_at(&self, position: Position) -> Option<&'a str> {
+        let (_, cursor) = find_position(self.source, position)?;
+        let name = self.occurrence_at(cursor)?.name;
+        let mut sections = self.sections.iter();
+        let section = sections.find(|section| section.range.contains(&name.start))?;
+        let tokens = tokenize(self.source, name.start + name.text.len()..section.range.end);
+        let mut start = None;
+        let mut depth = 0_usize;
+        for token in &tokens {
+            if token.is(b'[') {
+                depth += 1;
+                start = start.or(Some(token.end()));
+            } else if token.is(b']') {
+                depth = depth.saturating_sub(1);
+            }
+            if depth == 0 {
+                // The first one can be something else than `[`
+                return self.source.get(start?..token.start);
+            }
+        }
+        None
+    }
+
     /// Range, name and signature of the `loop` or `while` at the cursor. They are not symbols, as they are part of the syntax.
     pub fn loop_at(&self, position: Position) -> Option<(LspRange, &'static str, &'static str)> {
         let (_, cursor) = find_position(self.source, position)?;
@@ -410,8 +438,16 @@ impl<'a> Document<'a> {
         function: Option<&'b Function>,
     ) -> Option<Symbol<'b>> {
         if let Some(function) = function {
-            if is_same_or_child(identifier, "this") {
-                let member = identifier.get("this.".len()..)?;
+            let string = identifier.strip_prefix('#');
+            if is_same_or_child(string.unwrap_or(identifier), "this") {
+                let member = match string {
+                    // `#this` is a string too
+                    Some(name) => {
+                        let name = name.get("this.".len()..).unwrap_or_default();
+                        Cow::Owned(format!("#{name}"))
+                    }
+                    None => Cow::Borrowed(identifier.get("this.".len()..)?),
+                };
                 return Some(Symbol::Member {
                     member,
                     declaration: None,
@@ -490,6 +526,15 @@ impl<'a> Document<'a> {
     }
 }
 
+/// How the member of a `Symbol::Member` can be written in any function, e.g. `#this.foo` for `#foo`
+pub fn on_this(member: &str) -> String {
+    match member.strip_prefix('#') {
+        Some("") => "#this".to_string(),
+        Some(name) => format!("#this.{name}"),
+        None => format!("this.{member}"),
+    }
+}
+
 /// Function that is searched with another name than its own
 pub struct Renamed<'a> {
     pub function: &'a Function,
@@ -516,10 +561,7 @@ fn search<'a>(
         let (_, name, function) = candidate;
         let renamed = renamed.filter(|renamed| std::ptr::eq(renamed.function, function));
         let name = renamed.map_or(name.text.as_str(), |renamed| renamed.name);
-        let params = |list: &&List| list.kind == ListKind::Params;
-        let list = function.lists.iter().find(params);
-        let count = list.map_or(0, |list| list.names.len());
-        (name, count, candidate)
+        (name, params_of(function).len(), candidate)
     });
     FunctionSearch::new(&target, call.param_count).find(functions)
 }
@@ -566,6 +608,26 @@ fn find_callable_renamed<'a>(
         .filter(|other| is_init(other) && !is_init(code))
         .flat_map(|other| functions_of(other));
     search(call, caller, same_section.chain(init), renamed)
+}
+
+pub fn params_of(function: &Function) -> &[(Name, bool)] {
+    let mut lists = function.lists.iter();
+    lists
+        .find(|list| list.kind == ListKind::Params)
+        .map_or(&[], |list| &list.names)
+}
+
+/// What a parameter of a call refers to, if it can be used as a namespace by the called function. `arg` is from `Call::args`.
+pub fn resolve_namespace_arg(arg: &str, caller: Option<&Function>) -> Option<RelativeName> {
+    match resolve_variable(&RcSubString::from_str(arg), caller) {
+        // Global strings are not namespaces
+        Resolution::Relative { relative, .. }
+            if !relative.is_string || relative.namespace != Namespace::Global =>
+        {
+            Some(relative)
+        }
+        _ => None,
+    }
 }
 
 fn occurrences_in(code: &Code) -> impl Iterator<Item = Occurrence<'_>> {
@@ -616,7 +678,7 @@ fn own_symbol<'a>(
     if kind == ListKind::Instance {
         // Same as `this.identifier`
         return Symbol::Member {
-            member: identifier,
+            member: Cow::Borrowed(identifier),
             declaration: Some(declaration),
             function,
         };

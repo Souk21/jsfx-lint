@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::env;
 use std::error::Error;
 use std::io::{BufWriter, Write};
+use std::mem::ManuallyDrop;
 use std::process::ExitCode;
 use std::rc::Rc;
 
@@ -66,7 +67,8 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     };
 
     let mut issue_tracker = IssueTracker::new_with_config(config);
-    let program = Program::from_file(&entry_file, &mut issue_tracker);
+    // Dropping it is slow, and useless as the process ends
+    let program = ManuallyDrop::new(Program::from_file(&entry_file, &mut issue_tracker));
     let issues = program.lint(issue_tracker);
     let mut stdout = BufWriter::new(std::io::stdout().lock());
     write_report(&issues, &mut stdout)?;

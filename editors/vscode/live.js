@@ -1,7 +1,15 @@
 const vscode = require("vscode");
 
 const LIVE_VALUES_SETTING = "jsfx-plus.liveValues";
-const RECOMPILE_SETTING = "jsfx-plus.recompileOnSave";
+const ON_SAVE_SETTING = "jsfx-plus.onSave";
+/** Replaced by the previous one. It was a boolean. */
+const OLD_ON_SAVE_SETTING = "jsfx-plus.recompileOnSave";
+/** What the server resets, for each value of the setting. Nothing is recompiled for the other ones. */
+const ON_SAVE_RESETS = new Map([
+  ["recompile", "none"],
+  ["clearVariables", "variables"],
+  ["resetEverything", "all"],
+]);
 const MENU_COMMAND = "jsfx-plus.selectLiveInstance";
 /** The state of REAPER can only be polled. Longer than the delay before the server tries again a REAPER that didn't respond. */
 const POLL_DELAY = 6000;
@@ -108,9 +116,8 @@ class LiveStatus {
   onSave(document) {
     const isManual = this.saveReasons.get(document) === vscode.TextDocumentSaveReason.Manual;
     const client = this.getClient();
-    const isOn = vscode.workspace.getConfiguration().get(RECOMPILE_SETTING) === true;
     // The code is often incomplete when it's saved automatically
-    if (!isManual || !client || !isOn || !isEnabled() || document.uri.scheme !== "file") {
+    if (!isManual || !client || !onSaveReset() || !isEnabled() || document.uri.scheme !== "file") {
       return;
     }
     this.saved.add(client.code2ProtocolConverter.asUri(document.uri));
@@ -118,8 +125,13 @@ class LiveStatus {
     this.saveTimer = setTimeout(async () => {
       const uris = [...this.saved];
       this.saved.clear();
+      // The setting may have just changed
+      const reset = onSaveReset();
+      if (!reset) {
+        return;
+      }
       try {
-        const result = await this.recompile(uris, "none", null);
+        const result = await this.recompile(uris, reset, null);
         // Compilation errors are in the status bar, as they are frequent
         this.showFailures(result, false);
       } catch (error) {
@@ -259,7 +271,7 @@ class LiveStatus {
     if (live) {
       items.push(
         {
-          label: "Show JSFX+ Panel",
+          label: "Show Panel",
           description: "Instances, watchlist, memory and REPL",
           run: () => vscode.commands.executeCommand("jsfx-plus.showLiveViews"),
         },
@@ -432,6 +444,16 @@ function withoutIcons(text) {
 
 function fileName(document) {
   return document.uri.path.split("/").pop();
+}
+
+/** Returns `undefined` if nothing should be recompiled when a file is saved */
+function onSaveReset() {
+  const configuration = vscode.workspace.getConfiguration();
+  const isSet = configuration.inspect(ON_SAVE_SETTING)?.globalValue !== undefined;
+  if (!isSet && configuration.get(OLD_ON_SAVE_SETTING) === false) {
+    return undefined;
+  }
+  return ON_SAVE_RESETS.get(configuration.get(ON_SAVE_SETTING));
 }
 
 function isEnabled() {

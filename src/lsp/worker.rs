@@ -21,7 +21,7 @@ use lsp_types::{
 use super::colors::{DocumentColor, document_colors};
 use super::inlay_hints::{self, Hints};
 use super::program_symbols::{ProgramSymbols, importers_of};
-use super::settings::{HintSettings, HoverSettings, LensSettings};
+use super::settings::{HintSettings, LensSettings};
 use super::watcher::ImportWatcher;
 use super::{Constants, LintedConstants, LintedPrograms, file_path, position, to_lsp_range};
 use crate::file::{File, OpenFiles};
@@ -58,8 +58,6 @@ pub enum Event {
         /// Severity of the lints
         lints: HashMap<IssueKind, Severity>,
         hints: HintSettings,
-        /// For the main thread
-        hover: HoverSettings,
         /// For the main thread
         lenses: LensSettings,
         /// The setting that shows the values of the running effects, for the main thread

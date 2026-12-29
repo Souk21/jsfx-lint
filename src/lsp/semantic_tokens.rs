@@ -107,8 +107,15 @@ fn highlight_call<'a>(
 }
 
 /// Length of the `this.` before the name of a variable, as `this` is a keyword
-const fn this_len(symbol: &Symbol) -> usize {
+fn this_len(symbol: &Symbol) -> usize {
     match symbol {
+        // `#this`
+        Symbol::Member { member, .. } if member == "#" => 0,
+        Symbol::Member {
+            member,
+            declaration: None,
+            ..
+        } if member.starts_with('#') => "#this.".len(),
         Symbol::Member {
             declaration: None, ..
         } => "this.".len(),

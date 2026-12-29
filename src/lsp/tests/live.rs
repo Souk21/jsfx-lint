@@ -281,7 +281,7 @@ fn memory() {
     let client = Client::new();
     let uri = client.uri("a.jsfx");
     let text = "@init\nfunction f() (this.buf[0] = 1);\na.f(); b.f();\n\
-        buf [1] = 2; buf;\nfree[0]; negative[0]; weird[0]; huge[0]; old[0]; gmem[0];\n";
+        buf [1] = 2; buf;\nfree[0]; negative[0]; weird[0]; huge[0]; old[0];\n";
     client.save("a.jsfx", text);
     client.open(&uri, text);
     client.diagnostics(&uri, 1);
@@ -290,7 +290,7 @@ fn memory() {
     let reaper = Reaper::start(&client, 1, move |method, params| {
         let all = json!({
             "buf": 99.999999, "a.buf": 0, "b.buf": 1000.5, "free": 200, "negative": -1, "weird": "nan",
-            "huge": 1e9, "old": 300, "gmem": 0,
+            "huge": 1e9, "old": 300,
         });
         Ok(match (method, params["offset"].as_u64()) {
             ("instances", _) => json!([effect]),
@@ -339,7 +339,6 @@ fn memory() {
     check(4, "negative", "`-1`");
     check(4, "weird", "`nan`");
     check(4, "huge", "`1000000000`");
-    check(4, "gmem", "`0`");
     assert_eq!(memory_requests(), [Value::Null; 0]);
     client.shutdown();
 }
@@ -1036,6 +1035,92 @@ fn gmem() {
         evaluate(&["gmem[0]", "1[]", "i"]),
         json!([{"error": error}, {"value": 5.0}, {"value": 3.0}])
     );
+    client.shutdown();
+}
+
+#[test]
+fn gmem_on_hover() {
+    let client = Client::new();
+    let uri = client.uri("a.jsfx");
+    let text = "@init\ngmem[I * 2 + 1];\ngmem [gmem[i]];\ngmem[];\ngmem[1048579];\ngmem[rand(1)];\ngmem[unknown];\n\
+        function f(i) (gmem[i]; gmem[this.i]; gmem[j]);\ngmem;\ngmem[1";
+    client.save("a.jsfx", text);
+    client.open(&uri, text);
+    client.diagnostics(&uri, 1);
+    let instances = json!([
+        instance(1, &uri, 1, ""),
+        instance(2, &uri, 2, ""),
+        instance(3, &uri, 3, ""),
+        instance(4, &uri, 4, "")
+    ]);
+    let reaper = Reaper::start(&client, 1, move |method, params| {
+        let id = params["instance"].as_u64();
+        Ok(match method {
+            "instances" => instances.clone(),
+            "variables" if id == Some(2) => return Err("busy"),
+            "variables" => {
+                let i = if id == Some(4) { 5 } else { 3 };
+                let mut result = variables(params, &json!({"i": i, "j": 7, "gmem": 0}));
+                result["initPending"] = json!(id == Some(4));
+                result
+            }
+            // The third one is too old
+            "gmem" if id != Some(3) => {
+                let offset = params["offset"].as_u64().unwrap();
+                let end = offset + params["count"].as_u64().unwrap();
+                let values: Vec<_> = (offset..end).map(|n| n * 2).collect();
+                let namespace = if id == Some(4) {
+                    json!("shared")
+                } else {
+                    Value::Null
+                };
+                let size = if id == Some(4) { 33_554_432 } else { 1_048_576 };
+                json!({"generation": 1, "namespace": namespace, "size": size, "values": values})
+            }
+            _ => return Err("unknown_method"),
+        })
+    });
+    client.set_live_values(true);
+    // `starts` are the addresses that are shown for the first and the last instances
+    let check = |line: u32, code: &str, starts: [u32; 2]| {
+        let lines = text.lines().nth(line.try_into().unwrap()).unwrap();
+        let character = lines.find(code).unwrap().try_into().unwrap();
+        let [first, last] = starts.map(|start| {
+            let values: Vec<_> = (start..start + 8).map(|n| (n * 2).to_string()).collect();
+            format!("`gmem[{start}] → [{}, …]`", values.join(", "))
+        });
+        assert_eq!(
+            client.live_values(&uri, line, character).unwrap(),
+            format!(
+                "- {first}: Track 1, FX 1\n- *busy*: Track 2, FX 1\n\
+                 - {last} (`@init` has not run yet): Track 4, FX 1"
+            ),
+            "{code}"
+        );
+    };
+    check(1, "gmem", [7, 11]);
+    check(2, "gmem [", [6, 10]);
+    check(2, "gmem[i", [3, 5]);
+    check(3, "gmem", [0, 0]);
+    // Only the default one wraps around
+    check(4, "gmem", [3, 1_048_579]);
+    // The index is not known
+    check(5, "gmem", [0, 0]);
+    check(6, "gmem", [0, 0]);
+    check(7, "gmem[i]", [0, 0]);
+    check(7, "gmem[this.i]", [0, 0]);
+    check(7, "gmem[j]", [7, 7]);
+    check(9, "gmem", [0, 0]);
+    // Not the memory
+    reaper.requests.lock().unwrap().clear();
+    client.live_values(&uri, 8, 0);
+    let requests = reaper.requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|(method, _)| method != "gmem" && method != "memory")
+    );
+    drop(requests);
     client.shutdown();
 }
 

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::code::Function;
 use super::live_client::{Connection, ServerError, Servers, create_folder, delete_folder};
 use super::members::names_on_objects;
-use super::symbol::{Document, Symbol};
+use super::symbol::{Document, Symbol, on_this};
 use super::{file_path, file_uri};
 use crate::file::File;
 use crate::get_builtin_vars;
@@ -53,7 +53,9 @@ const MAX_SHOWN_INSTANCES: usize = 5;
 /// Characters of a string
 const MAX_STRING_LEN: usize = 200;
 
-/// Values shown for `buf[...]`, from the first one
+const GMEM: &str = "gmem";
+
+/// Values shown for `buf[...]` and `gmem[...]`, from the first one
 const MEMORY_COUNT: u32 = 8;
 /// The protocol only accepts up to 9 digits
 const MAX_ADDRESS: f64 = 999_999_999.0;
@@ -440,7 +442,9 @@ impl LiveThread {
         let found = self.servers.query(deadline, |connection| {
             let instances = find_instances(connection, deadline)?;
             let instances = using_files(instances, paths);
-            if names.are_strings() {
+            if names.is_gmem {
+                inspect::read_gmem(connection, instances, names.gmem_index.as_deref(), deadline)
+            } else if names.are_strings() {
                 read_strings(connection, instances, &names.names, deadline)
             } else {
                 let found = read_variables(connection, instances, &names.names, deadline)?;
@@ -976,20 +980,35 @@ pub struct LiveNames {
     names: Vec<String>,
     /// Whether the variables are used as addresses, e.g. `buf[0]`
     is_memory: bool,
+    /// Whether it's `gmem[...]`, which is the only name
+    is_gmem: bool,
+    /// Expression between its `[]`, if it only depends on global variables
+    gmem_index: Option<String>,
 }
 
 impl LiveNames {
     /// The objects are different in each effect. The names that an effect doesn't have are ignored.
     pub fn add(&mut self, document: &Document, position: Position) {
+        let is_indexed = document.is_indexed_at(position);
+        if is_indexed
+            && let Some((_, Symbol::BuiltinVariable(variable))) = document.symbol_at(position)
+            && variable.name == GMEM
+        {
+            self.names = vec![GMEM.to_string()];
+            self.is_gmem = true;
+            self.gmem_index = document
+                .index_at(position)
+                .filter(|index| is_global_expression(index, document.function_at(position)))
+                .map(String::from);
+            return;
+        }
         for name in names_at(document, position) {
             let mut names = self.names.iter();
             if !names.any(|other| other.eq_ignore_ascii_case(&name)) {
                 self.names.push(name);
             }
         }
-        // `gmem` is not a variable, and is not in the memory of the effect
-        let is_gmem = |name: &String| name.eq_ignore_ascii_case("gmem");
-        self.is_memory = document.is_indexed_at(position) && !self.names.iter().any(is_gmem);
+        self.is_memory = is_indexed;
     }
 
     fn are_strings(&self) -> bool {
@@ -997,21 +1016,16 @@ impl LiveNames {
     }
 }
 
+/// Whether an expression can be evaluated, and doesn't use `this`, or the parameters and the locals of `function`
+fn is_global_expression(text: &str, function: Option<&Function>) -> bool {
+    let is_own = |name: &String| function.is_some_and(|function| function.owns(name));
+    expression::variables(text).is_ok_and(|names| !names.iter().any(is_own))
+}
+
 /// Full names of the variable or string at the cursor in a running effect. There can be several ones if it's relative to
 /// `this`, and there are none for parameters and locals, as their values are not available.
 fn names_at(document: &Document, position: Position) -> Vec<String> {
-    let on_objects = |identifier: &str, function: &Function| {
-        let codes: Vec<_> = document.all_codes().collect();
-        names_on_objects(identifier, function, &codes)
-    };
     let names = match document.symbol_at(position) {
-        // `#this.foo` is not a `Member`
-        Some((_, Symbol::Global(name))) if name.starts_with('#') => {
-            match document.function_at(position) {
-                Some(function) => on_objects(name, function),
-                None => vec![name.to_string()],
-            }
-        }
         Some((_, Symbol::Global(name))) => vec![name.to_string()],
         Some((_, Symbol::BuiltinVariable(variable))) => vec![variable.name.clone()],
         Some((_, Symbol::Slider(slider))) => {
@@ -1028,12 +1042,8 @@ fn names_at(document: &Document, position: Position) -> Vec<String> {
                 member, function, ..
             },
         )) => {
-            if member.starts_with('#') {
-                // From `instance(#foo)`
-                on_objects(member, function)
-            } else {
-                on_objects(&format!("this.{member}"), function)
-            }
+            let codes: Vec<_> = document.all_codes().collect();
+            names_on_objects(&on_this(&member), function, &codes)
         }
         Some((_, Symbol::Function { .. } | Symbol::BuiltinFunction(_) | Symbol::Own { .. }))
         | None => Vec::new(),

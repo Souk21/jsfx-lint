@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use super::expression::{EvalError, MEMORY_SIZE, Source, Space, evaluate, to_slot, variables};
 use super::{
-    BUSY_TIMEOUT, InstanceId, Job, Live, LiveThread, TIMEOUT, call_with_retries, canonical_path,
+    BUSY_TIMEOUT, GMEM, Instance, InstanceId, Job, Live, LiveThread, MEMORY_COUNT, TIMEOUT, Values,
+    call_on_instances, call_with_retries, canonical_path, format_memory,
 };
 use crate::lsp::live_client::{Connection, ServerError};
 
@@ -141,7 +142,7 @@ impl Space {
     const fn method(self) -> &'static str {
         match self {
             Self::Local => "memory",
-            Self::Gmem => "gmem",
+            Self::Gmem => GMEM,
         }
     }
 
@@ -439,16 +440,12 @@ fn read_values(
         call_with_retries(connection, space.method(), params, BUSY_TIMEOUT, deadline)
     };
     let mut results = read(addresses)?;
-    // Effects wrap around in the default `gmem`, but not the protocol
     let (indices, wrapped): (Vec<_>, Vec<_>) = addresses
         .iter()
         .zip(&results)
         .enumerate()
         .filter_map(|(idx, (address, result))| {
-            let result = result.as_ref().ok()?;
-            let size =
-                gmem_size(result).filter(|_| result.get("namespace").is_none_or(Value::is_null))?;
-            (*address >= size).then(|| Some((idx, address.checked_rem(size)?)))?
+            Some((idx, wrap_gmem_address(result.as_ref().ok()?, *address)?))
         })
         .unzip();
     if !wrapped.is_empty() {
@@ -460,6 +457,93 @@ fn read_values(
     }
     let results = results.into_iter();
     Ok(results.map(|result| Ok(first_value(&result?))).collect())
+}
+
+/// Values of `gmem[index]` and the next ones, for hover. They are the first ones of `gmem` if the index is unknown. Instances
+/// that were just removed are skipped, and also the ones whose server is too old.
+pub fn read_gmem(
+    connection: &mut Connection,
+    instances: Vec<Instance>,
+    index: Option<&str>,
+    deadline: Instant,
+) -> io::Result<Vec<(Instance, Values)>> {
+    let index = index.unwrap_or_default();
+    let names = variables(index).unwrap_or_default();
+    // Also needed without any name, to know whether `@init` has run
+    let results = call_on_instances(
+        connection,
+        "variables",
+        instances,
+        |id| json!({"instance": id, "names": names}),
+        BUSY_TIMEOUT,
+        deadline,
+    )?;
+    let mut found = Vec::new();
+    // Index in `found`, and address
+    let mut pending: Vec<(usize, u32)> = Vec::new();
+    for (instance, result) in results {
+        let values = match result {
+            Ok(result) => {
+                let mut effect = Effect {
+                    connection,
+                    id: instance.id.id,
+                    deadline,
+                    variables: numbers(&result),
+                };
+                match evaluate(index, &mut effect) {
+                    Err(EvalError::Io(error)) => return Err(error),
+                    Err(EvalError::Busy) => Values::Busy,
+                    value => {
+                        let address = value.ok().and_then(to_slot).unwrap_or(0);
+                        pending.push((found.len(), address));
+                        Values::Known {
+                            is_init_pending: is_init_pending(&result),
+                            values: HashMap::new(),
+                        }
+                    }
+                }
+            }
+            Err(error) if error.code == "busy" => Values::Busy,
+            Err(_) => continue,
+        };
+        found.push((instance, values));
+    }
+    while !pending.is_empty() {
+        let params = pending.iter().filter_map(|(idx, address)| {
+            let (instance, _) = found.get(*idx)?;
+            Some(json!({"instance": instance.id.id, "offset": address, "count": MEMORY_COUNT}))
+        });
+        let params = params.collect();
+        let results = call_with_retries(connection, GMEM, params, BUSY_TIMEOUT, deadline)?;
+        let mut wrapped = Vec::new();
+        for ((idx, address), result) in pending.into_iter().zip(results) {
+            let Some((_, values)) = found.get_mut(idx) else {
+                continue;
+            };
+            match (result, values) {
+                (Ok(result), Values::Known { values, .. }) => {
+                    if let Some(address) = wrap_gmem_address(&result, address) {
+                        wrapped.push((idx, address));
+                    } else if let Some(memory) = format_memory(&result) {
+                        let text = format!("{GMEM}[{address}] → {memory}");
+                        values.insert(GMEM.to_string(), text);
+                    }
+                }
+                (Err(error), values) if error.code == "busy" => *values = Values::Busy,
+                _ => {}
+            }
+        }
+        pending = wrapped;
+    }
+    Ok(found)
+}
+
+/// Effects wrap around in the default `gmem`, but not the protocol. Returns the address to read instead, if it's different.
+/// `result` is the one of `gmem`.
+fn wrap_gmem_address(result: &Value, address: u32) -> Option<u32> {
+    let is_default = result.get("namespace").is_none_or(Value::is_null);
+    let size = gmem_size(result).filter(|size| is_default && address >= *size)?;
+    address.checked_rem(size)
 }
 
 /// Number of values in `gmem`, which depends on the namespace. The result of `memory` doesn't have it.

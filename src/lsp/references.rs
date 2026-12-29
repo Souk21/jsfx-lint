@@ -80,6 +80,11 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn strings_of_this() {
+        check("@init\nfunction f() (|^#this.a = \"\"; this.a);\nfunction g() instance(#a) (|^#a; #b);".replace("(#a)", "(^#a)").as_str());
+    }
+
     /// The references start at each `^`, and all of them are found from the first one and from the ones after a `|`
     #[track_caller]
     fn check(marked: &str) {

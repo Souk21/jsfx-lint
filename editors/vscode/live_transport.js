@@ -1,6 +1,7 @@
 const vscode = require("vscode");
 const { POLL_DELAY, describe, findDocument, isEnabled, shorten, withoutIcons } = require("./live");
 
+const TRANSPORT_SETTING = "jsfx-plus.statusBar.transport";
 const PLAY_COMMAND = "jsfx-plus.play";
 const STOP_COMMAND = "jsfx-plus.stop";
 const TOGGLE_COMMAND = "jsfx-plus.togglePlay";
@@ -23,8 +24,8 @@ class LiveTransport {
     this.getClient = getClient;
     this.whenReady = whenReady;
     this.liveViews = liveViews;
-    this.playItem = createItem("play", "REAPER: Play", PLAY_COMMAND, 99);
-    this.stopItem = createItem("stop", "REAPER: Stop", STOP_COMMAND, 98);
+    this.playItem = createItem("play", "JSFX+ Play", PLAY_COMMAND, 99);
+    this.stopItem = createItem("stop", "JSFX+ Stop", STOP_COMMAND, 98);
     const refresh = () => this.refresh();
     this.disposables = [
       this.playItem,
@@ -52,7 +53,8 @@ class LiveTransport {
     const request = ++this.lastRequest;
     clearTimeout(this.timer);
     this.document = findDocument(this.document);
-    if (!isEnabled() || !(this.document || this.liveViews.isVisible())) {
+    const isShown = isEnabled() && hasButtons();
+    if (!isShown || !(this.document || this.liveViews.isVisible())) {
       this.show(undefined);
       return;
     }
@@ -130,6 +132,11 @@ class LiveTransport {
   }
 }
 
+/** The commands also work without the buttons */
+function hasButtons() {
+  return vscode.workspace.getConfiguration().get(TRANSPORT_SETTING) === true;
+}
+
 function createItem(id, name, command, priority) {
   const item = vscode.window.createStatusBarItem(
     `jsfx-plus.${id}`,
@@ -169,4 +176,4 @@ function findFailure(live) {
   return live.isBusy ? "REAPER is busy, e.g. with a menu open" : live.error;
 }
 
-module.exports = { LiveTransport };
+module.exports = { LiveTransport, TRANSPORT_SETTING };

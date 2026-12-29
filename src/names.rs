@@ -418,6 +418,15 @@ impl Namespaces {
         entered
     }
 
+    /// Forgets the namespaces whose full name is not kept
+    pub fn retain(&mut self, is_kept: impl Fn(&str) -> bool) {
+        for name in self.params.iter_mut().chain([&mut self.this]) {
+            if name.as_ref().is_some_and(|name| !is_kept(name)) {
+                *name = None;
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.this.is_none() && self.params.iter().all(Option::is_none)
     }

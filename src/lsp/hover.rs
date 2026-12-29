@@ -9,7 +9,7 @@ use super::completion::{builtin_doc, builtin_signature};
 use super::definition::find_global;
 use super::inlay_hints::ConstantValues;
 use super::members::objects_of;
-use super::symbol::{Document, Symbol};
+use super::symbol::{Document, Symbol, on_this};
 use crate::context::{Context, MaybeContext};
 
 /// More objects are only counted
@@ -131,10 +131,7 @@ fn describe(document: &Document, symbol: &Symbol) -> (String, Vec<String>) {
             };
             ((*identifier).to_string(), vec![kind.to_string()])
         }
-        Symbol::Member { member, .. } => (
-            format!("this.{member}"),
-            vec!["Instance variable".to_string()],
-        ),
+        Symbol::Member { member, .. } => (on_this(member), vec!["Instance variable".to_string()]),
         Symbol::Slider(slider) => {
             // The entire line
             let line = document.line_of_slider(slider);
@@ -255,6 +252,11 @@ mod tests {
         check(function, "loc", "loc", &["Local variable"]);
         check(function, "ins", "this.ins", &["Instance variable"]);
         check(function, "this.b", "this.b", &["Instance variable"]);
+        let strings = "@init\nfunction f() instance(#ins) (#this.b; #ins);";
+        check(strings, "#this.b", "#this.b", &["Instance variable"]);
+        check(strings, "#ins", "#this.ins", &["Instance variable"]);
+        let string = "@init\nfunction f() (#this);";
+        check(string, "#this", "#this", &["Instance variable"]);
         check("@init\na = 1", "a", "a", &["Global variable"]);
         let details = ["Global variable", "Defined in `lib.jsfx-inc`"];
         check("@init\nglob", "glob", "glob", &details);

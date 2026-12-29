@@ -88,7 +88,7 @@ function foo(bar) ( 0 );
 
 Default severity: `warning`
 
-Function with no argument can also be called with one argument, which end up being discarded.
+A function with no arguments can also be called with one argument, which ends up being discarded.
 
 ```
 function foo() (0);
@@ -113,7 +113,7 @@ function foo() local(bar) local(bar) (0);
 
 Default severity: `style`
 
-Modifier is defined multiple times.
+A modifier is defined multiple times.
 
 ```
 function foo() local(a) local(b) (0);
@@ -123,7 +123,7 @@ function foo() local(a) local(b) (0);
 
 Default severity: `silent`
 
-Empty modifier (other than `global`) in function definition.
+Empty modifier (other than `global`) in a function definition.
 
 ```
 function foo() local() (0);
@@ -133,7 +133,7 @@ function foo() local() (0);
 
 Default severity: `warning`
 
-Modifier argument is fully shadowed by function argument.
+Modifier argument is fully shadowed by a function argument.
 Note: Function arguments that are named `this` or that start with `this.` are not reachable as they are shadowed by the `this` keyword.
 
 ```
@@ -155,14 +155,14 @@ gfx_blit(0, 1, 0); // Draws image 0
 
 Default severity: `warning`
 
-Variable is never read. Note that a variable defined as `_` will be ignored by this lint.
+A variable is never read. Note that a variable defined as `_` will be ignored by this lint.
 
 
 ## global_never_written
 
 Default severity: `warning`
 
-Variable is never written. Note that a variable defined as `_` will be ignored by this lint.
+A variable is never written. Note that a variable defined as `_` will be ignored by this lint.
 
 ## implicit_parens
 
@@ -246,7 +246,7 @@ function foo() global(a) (
 
 Default severity: `warning`
 
-Function use variables or call functions with incompatible contexts.
+Function uses variables or calls functions with incompatible contexts.
 
 ```
 function foo() (
@@ -259,7 +259,7 @@ function foo() (
 ## inconsistent_casing
 
 Default severity: `style`
-Variable or function called with different casing thorough the file.
+A variable or function called with different casing throughout the file.
 
 ```
 function foo() (0);
@@ -276,7 +276,7 @@ baz = BAR;
 
 Default severity: `warning`
 
-Left-hand side of assignment is not assignable.
+The left-hand side of the assignment is not assignable.
 
 ```
 (1 + 1) = 1;
@@ -287,7 +287,7 @@ floor(1) = 1;
 
 Default severity: `warning`
 
-`sliderN` variable with `N` greater than 256 or `N` equal to 0.
+A `sliderN` variable with `N` greater than 256 or `N` equal to 0.
 
 ```
 a = slider0;
@@ -298,7 +298,7 @@ a = slider257;
 
 Default severity: `warning`
 
-Loop used as the right-hand side of an assignment.
+A loop used as the right-hand side of an assignment.
 
 ```
 a = while(i < 10) (
@@ -335,7 +335,7 @@ x = a || (b && c); // Same as in C
 
 Default severity: `warning`
 
-Value accessed on a `instance`/`this`/`ref` is not accessed anywhere else.
+A value accessed on a `instance`/`this`/`ref` is not accessed anywhere else.
 
 ```
 function foo() ( this.bar = 1; );
@@ -359,7 +359,7 @@ object.foo(); // Sets object.bar to 1
 
 Default severity: `warning`
 
-Argument is assigned before being read.
+An argument is assigned before being read.
 
 ```
 function foo(a) (
@@ -371,7 +371,7 @@ function foo(a) (
 
 Default severity: `error`
 
-Function is called with too many or too few parameters.
+A function is called with too many or too few parameters.
 
 ```
 foo = abs(1, 2);
@@ -382,7 +382,7 @@ gfx_rect(1);
 
 Default severity: `error`
 
-Parser encountered an error/unexpected token. Example:
+The parser encountered an error or unexpected token. Example:
 
 ```
 a (= 1;
@@ -392,7 +392,7 @@ a (= 1;
 
 Default severity: `warning`
 
-Argument present both in arg list and in modifier is partially shadowed.
+An argument present both in the arg list and in a modifier is partially shadowed.
 
 ```
 function foo(a) instance(a) (
@@ -423,7 +423,7 @@ Reading a non-readable variable.
 
 Default severity: `error`
 
-Ref args (`arg*`) are only allowed in `global` or `globals` modifier.
+Ref args (`arg*`) are only allowed in a `global` or `globals` modifier.
 
 ```
 function foo() local(bar*) (0);
@@ -433,7 +433,7 @@ function foo() local(bar*) (0);
 
 Default severity: `warning`
 
-@sample section without audio input/output. Code should be moved to @block section.
+A @sample section without audio input/output. The code should be moved to the @block section.
 
 ```
 @sample
@@ -444,7 +444,7 @@ gain = slider1;
 
 Default severity: `warning`
 
-Slider that are bound to a variable can't be accessed using sliderN variables.
+Sliders that are bound to a variable can't be accessed using sliderN variables.
 
 ```
 slider1:foo=0<0,1,1>Foo
@@ -456,7 +456,7 @@ slider1 = 2; // Will not set slider1 to 2
 
 Default severity: `warning`
 
-Slider identifier is not a valid EEL2 identifier. It must start with an alphanumerical character or '_' and can only contain letters, numbers, commas and underscores.
+Slider identifier is not a valid EEL2 identifier. It must start with an alphanumeric character or '_', and can only contain letters, numbers, commas and underscores.
 
 ```
 slider1:gain-db=0<0,1,1>Gain dB
@@ -466,7 +466,7 @@ slider1:gain-db=0<0,1,1>Gain dB
 
 Default severity: `warning`
 
-Sliders with labels should have their minimum equal to 0, their step equal to 1 and their maximum equal to the number of
+Sliders with labels should have their minimum equal to 0, their step equal to 1, and their maximum equal to the number of
 labels.
 
 ```
@@ -477,7 +477,7 @@ slider1:0<0,3,1{One,Two}>Foo // Maximum should be 2
 
 Default severity: `warning`
 
-Slider is set to a value above its maximum or below its minimum.
+A slider is set to a value above its maximum or below its minimum.
 
 ```
 slider1:0<0,1,1>Foo
@@ -490,7 +490,7 @@ slider1 = 2; // Above maximum
 
 Default severity: `error`
 
-Slider defined with an id greater than 256.
+A slider is defined with an id greater than 256.
 
 ```
 slider257:1<0,1,1>foo
@@ -500,7 +500,7 @@ slider257:1<0,1,1>foo
 
 Default severity: `warning`
 
-Slider parser encountered an error. This can happen if the slider definition is malformed.
+The slider parser encountered an error. This can happen if the slider definition is malformed.
 
 ```
 slider1:0<0,text,1>Foo
@@ -523,7 +523,7 @@ slider2:bar=5<0,10,1>-Bar // Hidden, but `bar` is 5
 
 Default severity: `error`
 
-`sprintf` is called with an incorrect number of arguments.
+`sprintf` is called with the incorrect number of arguments.
 
 ```
 sprintf(#str, "%d %d", 1);
@@ -533,7 +533,7 @@ sprintf(#str, "%d %d", 1);
 
 Default severity: `error`
 
-`#strings` are not allowed in `local()` modifier.
+`#strings` are not allowed in the `local()` modifier.
 
 ```
 function foo() local(#str) (0);
@@ -562,7 +562,7 @@ state == "press" ? foo();
 
 Default severity: `error`
 
-Function is defined with too many parameters. Maximum is 40.
+A function is defined with too many parameters. The maximum is 40.
 
 ```
 function foo(p1, p2, ... p42, p43) (0);
@@ -572,7 +572,7 @@ function foo(p1, p2, ... p42, p43) (0);
 
 Default severity: `error`
 
-Function doesn't exist.
+The called function doesn't exist.
 
 ## unknown_option
 
@@ -588,7 +588,7 @@ options:nope
 
 Default severity: `error`
 
-`@section` other than `@init`,  `@sample`, `@serialize`, `@block`, `@gfx` or `@slider`.
+`@section` other than `@init`,  `@sample`, `@serialize`, `@block`, `@gfx`, or `@slider`.
 
 ## unknown_slider
 
@@ -600,7 +600,7 @@ Accessing a slider that is not defined.
 
 Default severity: `style`
 
-Unnecessary comma in function/modifier argument list. Note: trailing commas are allowed.
+Unnecessary comma(s) in function/modifier argument list. Note: trailing commas are allowed.
 
 ```
 function foo(bar,, baz) (0);
@@ -610,7 +610,7 @@ function foo(bar,, baz) (0);
 
 Default severity: `style`
 
-Unnecessary semicolon(s) in function body.
+Unnecessary semicolon(s) in a function body.
 
 ```
 @init
@@ -644,7 +644,7 @@ loop(0, foo());
 
 Default severity: `error`
 
-Function is unreachable because it's shadowed by `loop` or `while` keywords.
+A function is unreachable because it is shadowed by the `loop` or `while` keywords.
 
 ```
 function loop(foo, bar) (0);
@@ -662,13 +662,13 @@ function while(foo) (0);
 
 Default severity: `warning`
 
-Function is never called.
+A function is never called.
 
 ## unused_modifier_arg
 
 Default severity: `warning`
 
-Modifier argument is never used.
+A modifier argument is never used.
 
 ```
 function foo() local(unused) ( 0 );
@@ -682,13 +682,13 @@ function foo() global(unused) ( 0 );
 
 Default severity: `warning`
 
-Slider is never read or written to.
+A slider is never read or written to.
 
 ## useless_expression
 
 Default severity: `warning`
 
-Expression doesn't have any side effects.
+An expression doesn't have any side effects.
 
 ```
 @init
@@ -702,7 +702,7 @@ function foo() (
 
 Default severity: `warning`
 
-Function does not need to be called on an object.
+A function does not need to be called on a pseudo-object.
 
 ```
 function foo() ( 0; );
@@ -713,7 +713,7 @@ bar.foo();
 
 Default severity: `warning`
 
-Argument does not need to be `ref`.
+An argument does not need to be `ref`.
 
 ```
 function foo(a*) ( b = a; );
@@ -733,7 +733,7 @@ beat_position = 10;
 
 Default severity: `warning`
 
-Variable/function used in the wrong context.
+A variable or function is used in the wrong context.
 
 ```
 @init
@@ -744,7 +744,7 @@ spl0 = 1; // spl0 can only be used in @block or @sample
 
 Default severity: `error`
 
-`@section` (except `@gfx`) with params.`@gfx` with more than 2 params (or only 1).`@gfx` with non-integer params.
+`@section` (except `@gfx`) with parameters. `@gfx` with more than 2 parameters (or only 1).`@gfx` with non-integer params.
 
 ```
 @gfx 10 20 30

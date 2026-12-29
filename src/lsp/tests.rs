@@ -821,10 +821,10 @@ fn inlay_hints() {
 }
 
 #[test]
-fn hint_and_hover_settings() {
+fn hint_settings() {
     let client = Client::with_params(json!({
         "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
-        "initializationOptions": {"inlayHints": {"parameterNames": false}, "hover": {"thisObjects": false}},
+        "initializationOptions": {"inlayHints": {"parameterNames": false}},
     }));
     let uri = client.uri("a.jsfx");
     client.open(
@@ -842,14 +842,7 @@ fn hint_and_hover_settings() {
             .map(|hint| hint["label"].as_str().unwrap().to_string())
             .collect::<Vec<_>>()
     };
-    let hover = || {
-        let position = json!({"line": 2, "character": 20});
-        let params = json!({"textDocument": {"uri": uri}, "position": position});
-        let hover = client.request("textDocument/hover", params);
-        hover["contents"]["value"].as_str().unwrap().to_string()
-    };
     assert_eq!(labels(), [""; 0]);
-    assert!(!hover().contains("`o`"));
 
     // The defaults
     client.notify(
@@ -858,7 +851,6 @@ fn hint_and_hover_settings() {
     );
     client.server_request("workspace/inlayHint/refresh");
     assert_eq!(labels(), ["size:"]);
-    assert!(hover().ends_with("`this` is `o`"));
     client.shutdown();
 }
 

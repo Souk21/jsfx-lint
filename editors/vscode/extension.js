@@ -4,14 +4,13 @@ const path = require("node:path");
 const vscode = require("vscode");
 const { DocumentColorRequest, LanguageClient } = require("vscode-languageclient/node");
 const { LIVE_VALUES_SETTING, LiveStatus } = require("./live");
-const { LiveTransport } = require("./live_transport");
+const { LiveTransport, TRANSPORT_SETTING } = require("./live_transport");
 const { LiveViews } = require("./live_views");
 
 const PATH_SETTING = "jsfx-plus.path";
 const LINTS_SETTING = "jsfx-plus.lints";
 /** Groups of settings */
 const INLAY_HINTS_SETTING = "jsfx-plus.inlayHints";
-const HOVER_SETTING = "jsfx-plus.hover";
 const CODE_LENS_SETTING = "jsfx-plus.codeLens";
 /** Start of a section. Unlike `desc:`, it's unlikely in other kinds of files, and also in the ones to import. */
 const SECTION = /^@(init|slider|block|sample|serialize|gfx)\b/m;
@@ -95,7 +94,6 @@ exports.activate = (context) => {
       if (
         event.affectsConfiguration(LINTS_SETTING) ||
         event.affectsConfiguration(INLAY_HINTS_SETTING) ||
-        event.affectsConfiguration(HOVER_SETTING) ||
         event.affectsConfiguration(CODE_LENS_SETTING) ||
         event.affectsConfiguration(LIVE_VALUES_SETTING)
       ) {
@@ -103,6 +101,11 @@ exports.activate = (context) => {
       }
       if (event.affectsConfiguration(LIVE_VALUES_SETTING)) {
         liveStatus.refresh();
+      }
+      if (
+        event.affectsConfiguration(LIVE_VALUES_SETTING) ||
+        event.affectsConfiguration(TRANSPORT_SETTING)
+      ) {
         liveTransport.refresh();
       }
       if (event.affectsConfiguration("editor.colorDecorators")) {
@@ -363,7 +366,7 @@ async function expand(onlyBlock) {
   // The server may still be starting
   await queue;
   if (!client) {
-    vscode.window.showErrorMessage("jsfx-lint is not running.");
+    vscode.window.showErrorMessage("JSFX+: the language server is not running.");
     return;
   }
   const { document } = editor;
@@ -383,7 +386,7 @@ async function expand(onlyBlock) {
           : client.sendRequest("jsfx-lint/expandFile", { uri }),
     );
   } catch (error) {
-    vscode.window.showErrorMessage(`Could not expand: ${error?.message ?? error}`);
+    vscode.window.showErrorMessage(`JSFX+: could not expand: ${error?.message ?? error}`);
     return;
   }
   if (!text) {
@@ -425,7 +428,6 @@ function settings() {
     // Only the severities that are not the default ones
     lints: configuration.get(LINTS_SETTING),
     inlayHints: configuration.get(INLAY_HINTS_SETTING),
-    hover: configuration.get(HOVER_SETTING),
     codeLens: configuration.get(CODE_LENS_SETTING),
     liveValues: configuration.get(LIVE_VALUES_SETTING),
   };
@@ -455,7 +457,7 @@ function binaryPath() {
 async function showStartError(command, error) {
   const openSettings = "Open Settings";
   const choice = await vscode.window.showErrorMessage(
-    `Could not start jsfx-lint ("${command}"): ${error?.message ?? error}. Check the "${PATH_SETTING}" setting.`,
+    `JSFX+: could not start jsfx-lint ("${command}"): ${error?.message ?? error}. Check the "${PATH_SETTING}" setting.`,
     openSettings,
   );
   if (choice === openSettings) {

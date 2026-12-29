@@ -8,7 +8,7 @@ use lsp_types::Position;
 
 use super::code::{Code, Function, ListKind, Name, find_position, split_sections};
 use super::members::{assignments_on_objects, members_of};
-use super::symbol::{Document, Place, Symbol};
+use super::symbol::{Document, Place, Symbol, on_this};
 
 /// Name found in the document, or in the file that has this path
 type Found<'a> = (Option<&'a String>, &'a Name);
@@ -40,7 +40,7 @@ pub fn find(document: &Document, position: Position) -> Vec<Place> {
         } => vec![(None, declaration)],
         Symbol::Member {
             member, function, ..
-        } => find_member(member, function, document),
+        } => find_member(&member, function, document),
         Symbol::Slider(slider) => return vec![document.place_of_slider(slider)],
         Symbol::Global(name) => match find_global(name, document) {
             Some((_, found)) if !found.is_assigned => {
@@ -99,7 +99,7 @@ fn first_assignment<'a>(
 /// Finds where `this.foo` is assigned: in the same function, or else in all the other ones, as there is no way to know
 /// which ones are called on the same object.
 fn find_member<'a>(member: &str, function: &'a Function, document: &'a Document) -> Vec<Found<'a>> {
-    let this_member = format!("this.{member}");
+    let this_member = on_this(member);
     // `foo` is the same as `this.foo` if it's in `instance()`
     let is_member = |function: &Function, name: &Name| {
         name.text.eq_ignore_ascii_case(&this_member)
@@ -317,6 +317,36 @@ mod tests {
         check(&format!("{set}o.set(); ^o.a = 1; o.|a;"));
         // Another object
         check(&format!("{set}p.set(); ^o.|a;"));
+    }
+
+    #[test]
+    fn members_set_through_a_parameter() {
+        let set = "@init\nfunction set(v, p*) (^p.a = v);\n";
+        check(&format!("{set}set(1, o); o.|a;"));
+        check(&format!("{set}set(1, (o.b)); o.b.|a;"));
+        check(&format!("{set}function f() (set(1, this.b); this.b.|a);"));
+        check(&format!("{set}function f(q*) (set(1, q));\nf(o); o.|a;"));
+        check(&format!(
+            "{set}function f() (set(1, this.b));\no.f(); o.b.|a;"
+        ));
+        let set = set.replace('^', "");
+        // Not the same object, not a namespace, or not a name
+        check(&format!("{set}set(1, b); ^o.|a;"));
+        check(&format!("{set}set(o, b); ^o.|a;"));
+        check(&format!("{set}set(1, o + 1); ^o.|a;"));
+        // Called on the parameter
+        check("@init\nfunction set() (^this.a = 1);\nfunction f(p*) (p.set());\nf(o); o.|a;");
+        check("@init\nfunction get() (this.|a);\nfunction f(p*) (p.get());\n^o.a = 1; f(o);");
+    }
+
+    #[test]
+    fn members_that_are_strings() {
+        check("@init\nfunction f() (^#this.a = \"\");\nfunction g() (#this.|a);");
+        check("@init\nfunction f() instance(#a) (^#a = \"\");\nfunction g() (#this.|a);");
+        check("@init\nfunction get() (#this.|a);\no.a = 1; ^#o.a = \"\"; o.get();");
+        check("@init\nfunction set() (^#this.a = \"\");\no.set(); #o.|a;");
+        // Not the same variable
+        check("@init\nfunction f() (this.a = 1; ^#this.a = \"\"; #this.|a);");
     }
 
     #[test]
