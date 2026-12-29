@@ -656,7 +656,7 @@
                                 "silent"
                             ],
                             "default": "warning",
-                            "markdownDescription": "Argument is assigned before being read."
+                            "markdownDescription": "Argument is always overwritten before being read. It might be a `local()`."
                         },
                         "param_count": {
                             "enum": [

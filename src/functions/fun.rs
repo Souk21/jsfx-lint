@@ -71,6 +71,7 @@ impl Fun {
             uses_namespaces: through_call::uses_namespaces(&found.accesses),
             writes: through_call::collect_writes(&found.accesses, state, self),
             accesses: found.accesses,
+            used_args: found.used_args,
             calls: found.calls,
             returns,
         };

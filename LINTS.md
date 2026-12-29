@@ -359,11 +359,22 @@ object.foo(); // Sets object.bar to 1
 
 Default severity: `warning`
 
-An argument is assigned before being read.
+An argument is always overwritten before being read, so the value given by the caller is never used. It might be a
+`local()`.
+
+```
+function foo(a, tmp) (
+  tmp = a * 2; // tmp should be in local()
+  tmp + 1;
+);
+```
+
+Arguments that are only overwritten in some cases are not reported:
 
 ```
 function foo(a) (
-  a = 1;
+  a < 0 ? a = 0;
+  a;
 );
 ```
 

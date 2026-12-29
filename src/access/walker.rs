@@ -1,7 +1,7 @@
 //! Goes through the code of a function (or through top-level code) in the order it runs, to find its accesses, the values of
 //! its variables, and the code that never runs
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use uuid::Uuid;
@@ -47,6 +47,8 @@ pub struct Unreachable {
 pub struct Accesses {
     pub accesses: Vec<Access>,
     pub calls: Vec<Call>,
+    /// Indices of the arguments whose value, as given by the caller, may be read
+    pub used_args: BTreeSet<usize>,
 }
 
 /// Result of an expression
@@ -96,6 +98,8 @@ pub struct Walker<'a> {
     resolved: HashMap<String, Rc<Resolved>>,
     pub(super) found: Accesses,
     pub(super) state: State,
+    /// Indices of the arguments that were always overwritten before the current code
+    overwritten_args: BTreeSet<usize>,
     unreachable: Vec<Unreachable>,
     /// Whether the current code is already known to never run, or is evaluated in advance. Nothing is reported.
     is_quiet: bool,
@@ -111,6 +115,7 @@ impl<'a> Walker<'a> {
             resolved: HashMap::new(),
             found: Accesses::default(),
             state: State::default(),
+            overwritten_args: BTreeSet::new(),
             unreachable: Vec::new(),
             is_quiet: false,
             is_scanning: false,
@@ -260,12 +265,17 @@ impl<'a> Walker<'a> {
                 .map_or(Known::UNKNOWN, |taken| self.value_of(taken));
             (yes, no, Some(known))
         } else {
+            let overwritten_before = self.overwritten_args.clone();
             let branch = self.state.start_branch();
             let yes = yes.map(|yes| self.walk(yes));
             let mut changed = self.state.rollback(branch);
+            let overwritten_by_yes =
+                std::mem::replace(&mut self.overwritten_args, overwritten_before);
             let branch = self.state.start_branch();
             let no = no.map(|no| self.walk(no));
             changed.append(&mut self.state.rollback(branch));
+            self.overwritten_args
+                .retain(|arg_index| overwritten_by_yes.contains(arg_index));
             self.state.forget(changed);
             (yes, no, None)
         };
@@ -296,11 +306,13 @@ impl<'a> Walker<'a> {
             (_, Some(_)) => None,
             (_, None) => {
                 // `rhs` may not run
+                let overwritten_args = self.overwritten_args.clone();
                 let branch = self.state.start_branch();
                 let rhs = self.walk(rhs);
                 let rhs_value = self.value_of(&rhs);
                 self.read_all(&rhs);
                 let changed = self.state.rollback(branch);
+                self.overwritten_args = overwritten_args;
                 self.state.forget(changed);
                 self.make_potential_from(start);
                 let operator = BinaryOperator::LogicalAndOr(operator.clone());
@@ -409,9 +421,11 @@ impl<'a> Walker<'a> {
             self.walk_unreachable(body, "the loop count is always less than 1");
         } else {
             self.forget_written_in(&[body]);
+            let overwritten_args = self.overwritten_args.clone();
             let branch = self.state.start_branch();
             self.walk(body);
             let changed = self.state.rollback(branch);
+            self.overwritten_args = overwritten_args;
             self.state.forget(changed);
         }
         // The body may never run
@@ -436,10 +450,12 @@ impl<'a> Walker<'a> {
         }
         if let Some(body) = body {
             let start = self.position();
+            let overwritten_args = self.overwritten_args.clone();
             let branch = self.state.start_branch();
             self.walk(body);
             // The values after the condition are already the ones after any number of iterations
             self.state.rollback(branch);
+            self.overwritten_args = overwritten_args;
             self.make_potential_from(start);
         }
     }
@@ -476,9 +492,11 @@ impl<'a> Walker<'a> {
     fn try_walk<T>(&mut self, walk: impl FnOnce(&mut Self) -> T) -> (T, Vec<Key>) {
         let (accesses, calls) = self.position();
         let was_quiet = std::mem::replace(&mut self.is_quiet, true);
+        let overwritten_args = self.overwritten_args.clone();
         let branch = self.state.start_branch();
         let result = walk(self);
         let written = self.state.rollback(branch);
+        self.overwritten_args = overwritten_args;
         self.is_quiet = was_quiet;
         self.found.accesses.truncate(accesses);
         self.found.calls.truncate(calls);
@@ -495,9 +513,11 @@ impl<'a> Walker<'a> {
         }
         // Only the outermost code is reported
         let was_quiet = std::mem::replace(&mut self.is_quiet, true);
+        let overwritten_args = self.overwritten_args.clone();
         let branch = self.state.start_branch();
         let outcome = self.walk(code);
         self.state.rollback(branch);
+        self.overwritten_args = overwritten_args;
         self.is_quiet = was_quiet;
         outcome
     }
@@ -705,6 +725,21 @@ impl<'a> Walker<'a> {
             return;
         }
         let resolved = self.resolve(name);
+        if let VarKind::Arg { arg_index } = resolved.var_kind {
+            match kind {
+                Kind::Write {
+                    potential: false, ..
+                } => {
+                    self.overwritten_args.insert(arg_index);
+                }
+                Kind::Write { .. } => (),
+                Kind::Read | Kind::PassedByRef => {
+                    if !self.overwritten_args.contains(&arg_index) {
+                        self.found.used_args.insert(arg_index);
+                    }
+                }
+            }
+        }
         let uuid = Uuid::new_v4();
         let origin = match &resolved.var_kind {
             VarKind::This => Origin::This(uuid),

@@ -4,7 +4,7 @@ use crate::access;
 use crate::access::Return;
 use crate::variables::{BuiltinVar, Variable};
 use indexmap::IndexMap;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 #[derive(Debug)]
@@ -20,6 +20,8 @@ pub struct FunScope {
     /// call.
     pub accesses: Vec<access::Access>,
     pub calls: Vec<access::through_call::Call>,
+    /// Indices of the arguments whose value, as given by the caller, may be read
+    pub used_args: BTreeSet<usize>,
     /// Including the ones of the called functions
     pub writes: Vec<access::through_call::Write>,
     /// Whether some accesses are relative to `this` or to a parameter
