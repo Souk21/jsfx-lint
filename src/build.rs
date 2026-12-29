@@ -427,5 +427,8 @@ pub fn copy_eel_pp_to_output() -> Result<(), Box<dyn Error>> {
     out_path.push(build_type);
     out_path.push(get_eel_pp_name());
     fs::copy(get_eel_pp_path(), out_path)?;
+    // For the tests
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    fs::copy(get_eel_pp_path(), out_dir.join(get_eel_pp_name()))?;
     Ok(())
 }

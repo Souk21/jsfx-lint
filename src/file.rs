@@ -183,6 +183,10 @@ impl File {
         } else {
             panic!("Unsupported target os")
         };
+        if cfg!(test) {
+            // The directory of the test executable depends on the version of Cargo
+            return Path::new(env!("OUT_DIR")).join(name);
+        }
         // For now, the eel_pp binary is required to be in the same directory (or the parent, see below) as the executable
         let binary_path = std::env::current_exe().expect("Couldn't get current exe path");
         let binary_dir = binary_path
