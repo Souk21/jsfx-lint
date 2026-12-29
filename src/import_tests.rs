@@ -322,6 +322,56 @@ fn search_order() {
     assert_eq!(File::search_import(&fx, "deep.inc", None), None);
 }
 
+/// Like in the official implementation, imports are searched next to the last file that was loaded
+#[test]
+fn searched_next_to_the_last_loaded_file() {
+    let lib = "@init\nfunction in_lib() (1;);\n";
+    let near = "@init\nfunction near() (1;);\n";
+    let dir = TempDir::new(&[
+        (
+            "a.jsfx",
+            "desc:a\nimport lib/b.inc\nimport c.inc\n@init\nin_lib();\n",
+        ),
+        ("first.jsfx", "desc:a\nimport c.inc\n@init\nnear();\n"),
+        // The last one is the import of the import
+        (
+            "nested.jsfx",
+            "desc:a\nimport nested.inc\nimport c.inc\n@init\nin_lib();\n",
+        ),
+        ("nested.inc", "import lib/b.inc\n@init\nx = 1;\n"),
+        // The second import of `d.inc` doesn't load it again, so `lib/b.inc` is still the last one
+        (
+            "again.jsfx",
+            "desc:a\nimport d.inc\nimport lib/b.inc\nimport ../d.inc\nimport c.inc\n@init\nin_lib();\n",
+        ),
+        ("d.inc", "@init\ny = 1;\n"),
+        ("c.inc", near),
+        ("lib/b.inc", "@init\nz = 1;\n"),
+        ("lib/c.inc", lib),
+    ]);
+    for entry in ["a.jsfx", "first.jsfx", "nested.jsfx", "again.jsfx"] {
+        let (issues, _) = dir.lint(entry);
+        assert!(!issues.has(&IssueKind::UnknownFunction), "{entry}");
+        assert!(!issues.has(&IssueKind::ImportNotFound), "{entry}");
+    }
+}
+
+/// REAPER would find it by name in the Effects directory, but the effect isn't there
+#[test]
+fn searched_next_to_the_importer_if_not_found() {
+    let dir = TempDir::new(&[
+        (
+            "a.jsfx",
+            "desc:a\nimport lib/b.inc\nimport not-installed.inc\n@init\nfc();\n",
+        ),
+        ("lib/b.inc", "@init\nz = 1;\n"),
+        ("not-installed.inc", "@init\nfunction fc() (1;);\n"),
+    ]);
+    let (issues, init_files) = dir.lint("a.jsfx");
+    assert_eq!(init_files, ["lib/b.inc", "not-installed.inc", "a.jsfx"]);
+    assert!(!issues.has(&IssueKind::ImportNotFound));
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinks_in_effects_are_followed() {

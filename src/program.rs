@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use crate::functions::{Depth, Fun};
 use crate::{
     file::{File, OpenFiles},
-    first_pass::FirstPass,
+    first_pass::{FirstPass, Import},
     issue::{Issue, IssueTracker},
     lints,
     meta::Meta,
@@ -21,8 +21,8 @@ pub struct Program {
     pub scope: GlobalScope,
     /// The entry file, then all the imported ones
     pub files: Vec<Rc<File>>,
-    /// Paths as they are written in the `import` lines of all the files, including the ones that were not found
-    pub import_paths: Vec<String>,
+    /// The `import` lines of all the files
+    pub imports: Vec<Import>,
 }
 
 impl Program {
@@ -56,7 +56,7 @@ impl Program {
             sections: first_pass.sections,
             scope,
             files: first_pass.files,
-            import_paths: first_pass.import_paths,
+            imports: first_pass.imports,
         }
     }
     pub fn has_top_level_calls(&self, fun_def: &Rc<Fun>) -> bool {

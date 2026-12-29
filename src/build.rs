@@ -75,9 +75,8 @@ fn snake_to_pascal_case(input: &str) -> String {
 
 fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
     let mut writer = get_writer("config.rs")?;
-    let default_config_path = env::current_dir()?.join("data/config.default.toml");
-    let default_config_str = fs::read_to_string(default_config_path)?;
-    let table = default_config_str.parse::<Table>()?;
+    let lints_path = env::current_dir()?.join("data/lints.toml");
+    let table = fs::read_to_string(lints_path)?.parse::<Table>()?;
     let mut issue_kinds = vec![];
     // Use a BTreeMap to ensure a consistent ordering of the generated enum variants
     let mut severity_map = BTreeMap::new();
@@ -127,7 +126,7 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
             #(#issue_kinds,)*
         }
         impl IssueKind {
-            /// Name in the config, e.g. `my_lint`
+            /// Name in `data/lints.toml`, the settings and the flags, e.g. `my_lint`
             pub fn name(&self) -> &'static str {
                 match self {
                     #(#issue_kind_names),*

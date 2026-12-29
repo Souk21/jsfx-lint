@@ -113,11 +113,11 @@ impl Dependencies {
     fn new(program: &Program) -> Self {
         let imports = program.files.iter().skip(1);
         let paths = imports.filter_map(|file| file.full_path.as_ref());
-        let names = program.import_paths.iter();
+        let names = program.imports.iter();
         let mut dependencies = Self {
             paths: paths.map(|path| File::canonical_path(path)).collect(),
             names: names
-                .map(|path| File::import_name(path).to_ascii_lowercase())
+                .map(|import| File::import_name(&import.path).to_ascii_lowercase())
                 .collect(),
             dirs: HashSet::new(),
         };
@@ -127,7 +127,7 @@ impl Dependencies {
 
     fn find_dirs(&self, program: &Program) -> HashSet<PathBuf> {
         let files = program.files.iter().filter_map(|f| f.full_path.as_ref());
-        // Imports are searched next to the files that import them
+        // Imports are searched next to the other files
         let mut dirs: HashSet<_> = files
             .filter_map(|path| Path::new(path).parent())
             .map(|dir| File::canonical_path(&dir.to_string_lossy()))
@@ -136,8 +136,8 @@ impl Dependencies {
             let expected: Vec<_> = dirs
                 .iter()
                 .flat_map(|dir| {
-                    let imports = program.import_paths.iter();
-                    imports.flat_map(|import| File::import_candidates(dir, import))
+                    let imports = program.imports.iter();
+                    imports.flat_map(|import| File::import_candidates(dir, &import.path))
                 })
                 // The directory may not exist yet either
                 .filter_map(|path| {

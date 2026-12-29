@@ -35,7 +35,7 @@ use lsp_types::{
     Url,
 };
 
-use crate::file::{File, FindImportRealPathResult};
+use crate::file::File;
 use crate::{IssueKind, Severity, config};
 use completion::Completer;
 use expand::{ExpandBlock, ExpandFile};
@@ -248,8 +248,7 @@ fn handle_messages(
     Ok(())
 }
 
-/// Severity of the lints, from the settings of the editor. `config.toml` is only for the CLI: it's in the directory of the
-/// executable, which editors may replace when they update it.
+/// Severity of the lints, from the settings of the editor
 fn load_config(lints: Option<&serde_json::Value>) -> HashMap<IssueKind, Severity> {
     let (config, errors) = config::from_settings(lints);
     for error in errors {
@@ -438,9 +437,7 @@ fn go_to_definition(
         return Vec::new();
     };
     if let Some(import) = definition::import_at(text, position) {
-        let import = file_path(&uri).and_then(|path| find_import(&path, import));
-        let location = import.map(|uri| Location::new(uri, Range::default()));
-        return location.into_iter().collect();
+        return find_import(&uri, import, programs);
     }
     find_in_contexts(&uri, text, builtins, programs, |document| {
         definition::find(document, position)
@@ -542,11 +539,31 @@ fn to_locations(places: Vec<Place>, uri: &Url) -> Vec<Location> {
         .collect()
 }
 
-fn find_import(effect_path: &str, import: &str) -> Option<Url> {
-    match File::find_import_real_path(effect_path, import) {
-        FindImportRealPathResult::Found(path) => file_uri(&path),
-        FindImportRealPathResult::NotFound => None,
+/// Finds the file that an `import` of the document refers to. It can be different in each program that contains the document.
+fn find_import(uri: &Url, import: &str, programs: &LintedPrograms) -> Vec<Location> {
+    let Some(path) = file_path(uri) else {
+        return Vec::new();
+    };
+    let canonical_path = File::canonical_path(&path);
+    let mut found = Vec::new();
+    for context in contexts_of(uri, programs) {
+        let program = context.program.as_ref();
+        let import = program.and_then(|program| program.find_import(&canonical_path, import));
+        if let Some(uri) = import.and_then(file_uri)
+            && !found.contains(&uri)
+        {
+            found.push(uri);
+        }
     }
+    if found.is_empty() {
+        // Not linted yet
+        let import = File::find_import(&path, &path, import);
+        found.extend(import.and_then(|path| file_uri(&path)));
+    }
+    found
+        .into_iter()
+        .map(|uri| Location::new(uri, Range::default()))
+        .collect()
 }
 
 fn file_uri(path: &str) -> Option<Url> {

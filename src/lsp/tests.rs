@@ -476,6 +476,47 @@ fn definition() {
     client.shutdown();
 }
 
+/// Imports are searched next to the last file that was loaded, so they depend on the previous ones
+#[test]
+fn definition_of_imports() {
+    let client = Client::new();
+    let import = "import lib/b.inc\nimport c.inc\n@init\n";
+    client.save("c.inc", "@init\n");
+    client.save("lib/b.inc", "@init\n");
+    client.save("lib/c.inc", "@init\n");
+    client.save("d.inc", import);
+    let definitions = |uri: &Url, line: u32| -> Vec<Url> {
+        let position = Position::new(line, 8);
+        let params = json!({"textDocument": {"uri": uri}, "position": position});
+        let locations = client.request("textDocument/definition", params);
+        let locations: Vec<Location> = serde_json::from_value(locations).unwrap();
+        locations.into_iter().map(|found| found.uri).collect()
+    };
+    let (near, in_lib) = (client.uri("c.inc"), client.uri("lib/c.inc"));
+    let effect = client.uri("a.jsfx");
+    client.open(&effect, "desc:a\nimport lib/b.inc\nimport c.inc\n@init\n");
+    client.diagnostics(&effect, 1);
+    assert_eq!(definitions(&effect, 1), [client.uri("lib/b.inc")]);
+    assert_eq!(definitions(&effect, 2), [in_lib.clone()]);
+    client.close(&effect);
+    client.diagnostics(&effect, None);
+
+    // From an import, it depends on the effect
+    let import_uri = client.uri("d.inc");
+    client.open(&import_uri, import);
+    client.diagnostics(&import_uri, 1);
+    assert_eq!(definitions(&import_uri, 1), [in_lib]);
+    // `lib/b.inc` is already loaded, so `d.inc` is the last one
+    client.open(
+        &effect,
+        "desc:a\nimport lib/b.inc\nimport ../d.inc\n@init\n",
+    );
+    client.diagnostics(&effect, 1);
+    assert_eq!(definitions(&import_uri, 0), [client.uri("lib/b.inc")]);
+    assert_eq!(definitions(&import_uri, 1), [near]);
+    client.shutdown();
+}
+
 #[test]
 fn references_hover_outline_and_highlighting() {
     let client = Client::new();

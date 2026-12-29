@@ -21,6 +21,8 @@ pub struct ProgramSymbols {
     codes: Vec<Code>,
     /// Path of each file, as it's written in `codes`, by canonical path
     paths: HashMap<PathBuf, String>,
+    /// Path of each imported file, by canonical path of the file that contains the `import`, and path as it's written
+    imports: HashMap<(PathBuf, String), String>,
     /// `None` if it's not on disk
     entry_path: Option<String>,
     entry_canonical_path: Option<PathBuf>,
@@ -39,6 +41,16 @@ impl ProgramSymbols {
         let raw = entry.map_or("", |file| &file.raw);
         let (metas_end, _) = split_sections(raw);
         let text = raw.get(..metas_end).unwrap_or_default().to_string();
+        let mut imports = HashMap::new();
+        for import in &program.imports {
+            if let Some(found) = &import.found {
+                let importer = File::canonical_path(&import.importer);
+                // If a file has the same line several times, the first one is the one that usually loads something
+                imports
+                    .entry((importer, import.path.clone()))
+                    .or_insert_with(|| found.clone());
+            }
+        }
         Self {
             codes: Code::from_program(program),
             paths: program
@@ -47,6 +59,7 @@ impl ProgramSymbols {
                 .filter_map(|file| file.full_path.as_ref())
                 .map(|path| (File::canonical_path(path), path.clone()))
                 .collect(),
+            imports,
             entry_path: entry.and_then(|file| file.full_path.clone()),
             entry_canonical_path: entry
                 .and_then(|file| file.full_path.as_ref())
@@ -60,6 +73,12 @@ impl ProgramSymbols {
 
     fn contains(&self, canonical_path: &Path) -> bool {
         self.paths.contains_key(canonical_path)
+    }
+
+    /// Returns the path of the file that an `import` refers to. It depends on the previous imports of the program.
+    pub fn find_import(&self, importer: &Path, import_path: &str) -> Option<&str> {
+        let key = (importer.to_path_buf(), import_path.to_string());
+        self.imports.get(&key).map(String::as_str)
     }
 
     /// The other files, for requests about the entry file

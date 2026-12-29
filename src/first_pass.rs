@@ -12,7 +12,7 @@ use crate::{
     static_regex::static_regex,
 };
 use crate::{
-    file::{FindImportResult, OpenFiles},
+    file::{LoadImportResult, OpenFiles},
     iterators::lines::Lines,
 };
 
@@ -26,8 +26,27 @@ pub struct FirstPass {
     pub sections: IndexMap<&'static str, Section>,
     /// The file, then the ones it imports (directly or not)
     pub files: Vec<Rc<File>>,
-    /// Paths as they are written in the `import` lines of all the files, including the ones that were not found
-    pub import_paths: Vec<String>,
+    /// The `import` lines of all the files
+    pub imports: Vec<Import>,
+}
+
+/// An `import` line
+#[derive(Debug)]
+pub struct Import {
+    /// Path of the file that contains it
+    pub importer: String,
+    /// As it's written
+    pub path: String,
+    /// Path of the imported file. `None` if it was not found.
+    pub found: Option<String>,
+}
+
+/// The files that were loaded so far
+struct LoadedFiles {
+    /// Canonical paths
+    visited: HashSet<PathBuf>,
+    /// The next import is searched next to it, even if it's in another file (`includestack` in the official implementation)
+    last_path: String,
 }
 
 impl FirstPass {
@@ -59,7 +78,7 @@ impl FirstPass {
                 metas: Vec::new(),
                 sections: IndexMap::new(),
                 files: vec![file.clone()],
-                import_paths: Vec::new(),
+                imports: Vec::new(),
             };
         }
         let source = &file.processed;
@@ -69,7 +88,7 @@ impl FirstPass {
             metas,
             sections,
             files: vec![file.clone()],
-            import_paths: Vec::new(),
+            imports: Vec::new(),
         }
     }
     pub fn from_file_recursive(
@@ -79,11 +98,15 @@ impl FirstPass {
     ) -> Self {
         // Each file is only imported once. Otherwise, files importing each other would never finish,
         // and code imported through several paths would be duplicated.
-        let mut visited = HashSet::new();
+        let mut loaded = LoadedFiles {
+            visited: HashSet::new(),
+            last_path: String::new(),
+        };
         if let Some(path) = &file.full_path {
-            visited.insert(File::canonical_path(path));
+            loaded.visited.insert(File::canonical_path(path));
+            loaded.last_path.clone_from(path);
         }
-        let mut first_pass = Self::from_file_with_visited(file, issues, open_files, &mut visited);
+        let mut first_pass = Self::from_file_with_loaded(file, issues, open_files, &mut loaded);
         // Only sections are reordered. The chunks of a section stay in the order they are executed.
         first_pass.sections.sort_by_cached_key(|kind, _| {
             crate::SECTION_KINDS
@@ -93,15 +116,15 @@ impl FirstPass {
         first_pass
     }
 
-    fn from_file_with_visited(
+    fn from_file_with_loaded(
         file: &Rc<File>,
         issues: &mut IssueTracker,
         open_files: &OpenFiles,
-        visited: &mut HashSet<PathBuf>,
+        loaded: &mut LoadedFiles,
     ) -> Self {
         let lexer_def = grammar::lexerdef();
         let mut first_pass = Self::new(file, &lexer_def, issues);
-        first_pass.follow_imports(file, issues, open_files, visited);
+        first_pass.follow_imports(file, issues, open_files, loaded);
         first_pass
     }
 
@@ -110,7 +133,7 @@ impl FirstPass {
         file_full_path: &str,
         issues: &mut IssueTracker,
         open_files: &OpenFiles,
-        visited: &mut HashSet<PathBuf>,
+        loaded: &mut LoadedFiles,
     ) {
         for meta in &self.metas {
             let Meta::Import {
@@ -120,20 +143,26 @@ impl FirstPass {
             else {
                 continue;
             };
-            self.import_paths.push(import_path.to_string());
-            let import_result = File::find_import(file_full_path, import_path, open_files, visited);
-            let imported_file = match import_result {
-                FindImportResult::Found(file) => file,
-                FindImportResult::AlreadyImported => continue,
-                FindImportResult::NotFound => {
-                    issues.add(
-                        IssueKind::ImportNotFound,
-                        location,
-                        format!("Import not found: {import_path}"),
-                    );
-                    continue;
-                }
-                FindImportResult::Unreadable(error) => {
+            let found = File::find_import(&loaded.last_path, file_full_path, import_path);
+            self.imports.push(Import {
+                importer: file_full_path.to_string(),
+                path: import_path.to_string(),
+                found: found.clone(),
+            });
+            let Some(found) = found else {
+                issues.add(
+                    IssueKind::ImportNotFound,
+                    location,
+                    format!("Import not found: {import_path}"),
+                );
+                continue;
+            };
+            let result =
+                File::load_import(found.clone(), import_path, open_files, &mut loaded.visited);
+            let imported_file = match result {
+                LoadImportResult::Loaded(file) => file,
+                LoadImportResult::AlreadyImported => continue,
+                LoadImportResult::Unreadable(error) => {
                     issues.add(
                         IssueKind::ImportUnreadable,
                         location,
@@ -142,10 +171,10 @@ impl FirstPass {
                     continue;
                 }
             };
-            let imported =
-                Self::from_file_with_visited(&imported_file, issues, open_files, visited);
+            loaded.last_path = found;
+            let imported = Self::from_file_with_loaded(&imported_file, issues, open_files, loaded);
             self.files.extend(imported.files);
-            self.import_paths.extend(imported.import_paths);
+            self.imports.extend(imported.imports);
             for (kind, section) in imported.sections {
                 match kind {
                     "init" => {
@@ -173,7 +202,7 @@ impl FirstPass {
         file: &Rc<File>,
         issues: &mut IssueTracker,
         open_files: &OpenFiles,
-        visited: &mut HashSet<PathBuf>,
+        loaded: &mut LoadedFiles,
     ) {
         let Some(file_full_path) = &file.full_path else {
             // Importing is only supported for "real" files (i.e. files that have a path)
@@ -185,7 +214,7 @@ impl FirstPass {
             // Swap `entry_init_chunks` and `init_section.chunks`
             entry_init_chunks = std::mem::replace(&mut init_section.chunks, entry_init_chunks);
         }
-        self.handle_imports(file_full_path, issues, open_files, visited);
+        self.handle_imports(file_full_path, issues, open_files, loaded);
         if let Some(init_section) = self.sections.get_mut("init") {
             init_section.chunks.extend(entry_init_chunks);
         }

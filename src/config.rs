@@ -1,33 +1,17 @@
 use std::collections::HashMap;
-use std::error::Error;
 use std::fmt::Display;
-
-use toml::Table;
 
 use crate::{IssueKind, Severity, get_default_config, string_to_issue_kind, string_to_severity};
 
-/// Reads the optional `config.toml` from the executable's directory. Lints that are not in it have their default severity.
-pub fn load() -> Result<HashMap<IssueKind, Severity>, Box<dyn Error>> {
-    let config_path = std::env::current_exe()?.with_file_name("config.toml");
-    if !config_path.exists() {
-        return Ok(get_default_config());
-    }
-    std::fs::read_to_string(&config_path)
-        .map_err(Box::<dyn Error>::from)
-        .and_then(|source| parse(&source))
-        .map_err(|error| format!("{}: {error}", config_path.display()).into())
+/// Parses the value of a `--lint` flag: `name=severity`
+pub fn parse_flag(flag: &str) -> Result<(IssueKind, Severity), String> {
+    let (name, severity) = flag
+        .split_once('=')
+        .ok_or_else(|| format!("expected `name=severity`, not `{flag}`"))?;
+    parse_entry(name, Some(severity), &format!("\"{severity}\""))
 }
 
-fn parse(source: &str) -> Result<HashMap<IssueKind, Severity>, Box<dyn Error>> {
-    let mut config = get_default_config();
-    for (key, value) in source.parse::<Table>()? {
-        let (issue_kind, severity) = parse_entry(&key, value.as_str(), &value)?;
-        config.insert(issue_kind, severity);
-    }
-    Ok(config)
-}
-
-/// Reads the settings of an editor: an object with the same keys and values as `config.toml`, or nothing.
+/// Reads the settings of an editor: an object with the severity of each lint, by name, or nothing.
 /// Also returns the errors. Invalid entries are ignored, as settings are often edited by hand while the server is running.
 pub(crate) fn from_settings(
     lints: Option<&serde_json::Value>,
@@ -66,26 +50,22 @@ fn parse_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::{from_settings, parse};
+    use super::{from_settings, parse_flag};
     use crate::{IssueKind, Severity, get_default_config};
     use serde_json::{Value, json};
     use std::collections::HashMap;
 
     #[test]
-    fn overrides_defaults() {
-        let config = parse("arg_never_read = \"silent\"").unwrap();
-        assert_eq!(config[&IssueKind::ArgNeverRead], Severity::Silent);
-        assert_eq!(config[&IssueKind::ParseError], Severity::Error);
-        assert_eq!(config.len(), get_default_config().len());
-    }
-
-    #[test]
-    fn invalid_configs_are_errors() {
-        let error = |source| parse(source).unwrap_err().to_string();
-        assert!(error("nope = \"error\"").contains("`nope`"));
-        assert!(error("parse_error = 1").contains("`parse_error`: 1"));
-        assert!(error("parse_error = \"bad\"").contains("`parse_error`: \"bad\""));
-        assert!(!error("parse_error = ").is_empty());
+    fn flags() {
+        assert_eq!(
+            parse_flag("arg_never_read=silent"),
+            Ok((IssueKind::ArgNeverRead, Severity::Silent))
+        );
+        let error = |flag| parse_flag(flag).unwrap_err();
+        assert!(error("arg_never_read").contains("`name=severity`"));
+        assert!(error("nope=error").contains("`nope`"));
+        assert!(error("parse_error=bad").contains("`parse_error`: \"bad\""));
+        assert!(error("parse_error=").contains("`parse_error`: \"\""));
     }
 
     #[test]

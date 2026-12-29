@@ -189,6 +189,12 @@ mod tests {
     }
 
     #[test]
+    fn shows_the_name_of_the_lint() {
+        let report = report("@init\nfoo();");
+        assert!(report.starts_with("error[unknown_function]: "), "{report}");
+    }
+
+    #[test]
     fn tabs_and_accents() {
         // The column is in chars, and tabs are only expanded in the line
         let report = report("@init\n\t/* é😀 */\tfoo();");

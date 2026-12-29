@@ -55,15 +55,10 @@ impl OpenFiles {
     }
 }
 
-pub enum FindImportRealPathResult {
-    Found(String),
-    NotFound,
-}
-pub enum FindImportResult {
-    Found(Rc<File>),
+pub enum LoadImportResult {
+    Loaded(Rc<File>),
     /// The file is the entry file, or was already imported (directly or not)
     AlreadyImported,
-    NotFound,
     /// The file exists, but it can't be read, or `eel_pp` can't be run
     Unreadable(Box<dyn Error>),
 }
@@ -153,20 +148,16 @@ impl File {
         })
     }
 
-    /// Finds and loads an import, unless it's in `visited` (canonical paths). Adds it to `visited` if it was loaded.
-    pub fn find_import(
-        fx_path: &str,
+    /// Loads an import found by `find_import`, unless it's in `visited` (canonical paths). Adds it to `visited` if it was loaded.
+    pub fn load_import(
+        full_path: String,
         import_path: &str,
         open_files: &OpenFiles,
         visited: &mut HashSet<PathBuf>,
-    ) -> FindImportResult {
-        let found_import_path = Self::find_import_real_path(fx_path, import_path);
-        let FindImportRealPathResult::Found(full_path) = found_import_path else {
-            return FindImportResult::NotFound;
-        };
+    ) -> LoadImportResult {
         let canonical_path = Self::canonical_path(&full_path);
         if visited.contains(&canonical_path) {
-            return FindImportResult::AlreadyImported;
+            return LoadImportResult::AlreadyImported;
         }
         let short_path = import_path.to_string();
         let file = match open_files.texts.get(&canonical_path) {
@@ -176,30 +167,39 @@ impl File {
         match file {
             Ok(file) => {
                 visited.insert(canonical_path);
-                FindImportResult::Found(Rc::new(file))
+                LoadImportResult::Loaded(Rc::new(file))
             }
             // Not added to `visited`, so that every `import` of this file is reported
-            Err(error) => FindImportResult::Unreadable(error),
+            Err(error) => LoadImportResult::Unreadable(error),
         }
     }
 
-    pub fn find_import_real_path(fx_path: &str, import_path: &str) -> FindImportRealPathResult {
+    /// Returns the path of an import. Like in the official implementation, it's searched next to the last file that was
+    /// loaded, which is not always `importer_path`, the one that contains the `import`.
+    pub fn find_import(
+        last_loaded_path: &str,
+        importer_path: &str,
+        import_path: &str,
+    ) -> Option<String> {
         let effects_dir = Self::jsfx_effects_path();
-        Self::search_import(fx_path, import_path, effects_dir.as_deref())
-            .map_or(FindImportRealPathResult::NotFound, |path| {
-                FindImportRealPathResult::Found(path.to_string_lossy().to_string())
-            })
+        Self::search_import(last_loaded_path, import_path, effects_dir.as_deref())
+            // REAPER finds these files by name, if the effect is in the Effects directory. It may not be installed there.
+            .or_else(|| Self::search_next_to(importer_path, import_path))
+            .map(|path| path.to_string_lossy().to_string())
     }
 
-    /// Same as `effectLoadState::load` and `scanForEffect` in the official implementation, except that it starts from the
-    /// directory of the last file that was loaded, instead of the one of the file that contains the `import`
+    fn search_next_to(file_path: &str, import_path: &str) -> Option<PathBuf> {
+        let dir = Path::new(file_path).parent()?;
+        Self::import_candidates(dir, import_path).find(|path| path.exists())
+    }
+
+    /// Same as `effectLoadState::load` and `scanForEffect` in the official implementation
     pub(crate) fn search_import(
-        fx_path: &str,
+        last_loaded_path: &str,
         import_path: &str,
         effects_dir: Option<&Path>,
     ) -> Option<PathBuf> {
-        let parent_dir = Path::new(fx_path).parent()?;
-        if let Some(path) = Self::import_candidates(parent_dir, import_path).find(|p| p.exists()) {
+        if let Some(path) = Self::search_next_to(last_loaded_path, import_path) {
             return Some(path);
         }
 
