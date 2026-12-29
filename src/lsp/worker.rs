@@ -14,8 +14,8 @@ use lsp_server::{Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
 use lsp_types::request::{InlayHintRefreshRequest, Request as _};
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, FileChangeType, FileEvent, InlayHint, NumberOrString,
-    PublishDiagnosticsParams, Range, TextDocumentIdentifier, Url,
+    Diagnostic, DiagnosticSeverity, DiagnosticTag, FileChangeType, FileEvent, InlayHint,
+    NumberOrString, PublishDiagnosticsParams, Range, TextDocumentIdentifier, Url,
 };
 
 use super::colors::{DocumentColor, document_colors};
@@ -25,6 +25,7 @@ use super::watcher::ImportWatcher;
 use super::{Constants, LintedConstants, LintedPrograms, file_path, position, to_lsp_range};
 use crate::file::{File, OpenFiles};
 use crate::issue::{Issue, IssueTracker};
+use crate::location::Location;
 use crate::program::Program;
 use crate::{IssueKind, Severity};
 
@@ -637,23 +638,37 @@ fn combine(reports: &[&Report]) -> Report {
 }
 
 fn diagnostics_in(file: &Rc<File>, issues: &[Issue]) -> Vec<Diagnostic> {
-    issues
-        .iter()
-        .filter(|issue| Rc::ptr_eq(&issue.location.file, file))
-        .map(to_diagnostic)
-        .collect()
+    let is_in_file = |location: &&Location| Rc::ptr_eq(&location.file, file);
+    let mut diagnostics = Vec::new();
+    for issue in issues {
+        let severity = match issue.severity {
+            Severity::Error => DiagnosticSeverity::ERROR,
+            Severity::Warning => DiagnosticSeverity::WARNING,
+            Severity::Style | Severity::Silent => DiagnosticSeverity::INFORMATION,
+        };
+        let location = Some(&issue.location).filter(is_in_file);
+        diagnostics.extend(location.map(|location| to_diagnostic(issue, location, severity)));
+        // Hints are highlighted in the code, but VS Code doesn't list or count them as problems.
+        // The first location can be in another file.
+        let others = issue.other_locations.iter().filter(is_in_file);
+        diagnostics.extend(
+            others
+                // It would be the entire `<? ?>` block
+                .filter(|location| !location.to_raw_range().in_preprocessor)
+                .map(|location| to_diagnostic(issue, location, DiagnosticSeverity::HINT)),
+        );
+    }
+    diagnostics
 }
 
-fn to_diagnostic(issue: &Issue) -> Diagnostic {
-    let severity = match issue.severity {
-        Severity::Error => DiagnosticSeverity::ERROR,
-        Severity::Warning => DiagnosticSeverity::WARNING,
-        Severity::Style | Severity::Silent => DiagnosticSeverity::INFORMATION,
-    };
+fn to_diagnostic(issue: &Issue, location: &Location, severity: DiagnosticSeverity) -> Diagnostic {
+    // Editors fade out unnecessary code
+    let is_unnecessary = issue.kind == IssueKind::GlobalNeverRead;
     Diagnostic {
         // What to put in the settings to change its severity
         code: Some(NumberOrString::String(issue.kind.name().to_string())),
-        ..diagnostic(to_lsp_range(&issue.location), severity, issue.text.clone())
+        tags: is_unnecessary.then(|| vec![DiagnosticTag::UNNECESSARY]),
+        ..diagnostic(to_lsp_range(location), severity, issue.text.clone())
     }
 }
 

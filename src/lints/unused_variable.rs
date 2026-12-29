@@ -35,16 +35,18 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             continue;
         }
         if !variable.is_read() {
-            issues.add(
+            issues.add_with_others(
                 IssueKind::GlobalNeverRead,
                 variable.first_location(),
+                variable.other_locations(),
                 format!("`{}` is never read", variable.name),
             );
         }
         if !variable.is_written() {
-            issues.add(
+            issues.add_with_others(
                 IssueKind::GlobalNeverWritten,
                 variable.first_location(),
+                variable.other_locations(),
                 format!("`{}` is never assigned to and is always 0", variable.name),
             );
         }
@@ -80,6 +82,32 @@ mod tests {
             "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(issues.has(&IssueKind::GlobalNeverWritten));
+    }
+
+    #[test]
+    fn reported_once_with_all_locations() {
+        let source = indoc! {"
+            @init
+            foo = 0;
+            function f() ( foo = bar; 0; );
+            f();
+            f();
+            @block
+            foo = bar;
+            "};
+        let (_, issues) = File::lint_with_default_config(source);
+        let issues = issues.into_issues();
+        for (kind, first, others) in [
+            (IssueKind::GlobalNeverRead, 1, vec![2, 6]),
+            (IssueKind::GlobalNeverWritten, 2, vec![6]),
+        ] {
+            let found: Vec<_> = issues.iter().filter(|issue| issue.kind == kind).collect();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].location.line_col.start_line, first);
+            let locations = found[0].other_locations.iter();
+            let lines: Vec<_> = locations.map(|other| other.line_col.start_line).collect();
+            assert_eq!(lines, others);
+        }
     }
 
     #[test]

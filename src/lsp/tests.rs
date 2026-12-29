@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use lsp_types::{
-    CompletionItem, Diagnostic, DiagnosticSeverity, Location, NumberOrString, Position,
-    PublishDiagnosticsParams, Range, Url,
+    CompletionItem, Diagnostic, DiagnosticSeverity, DiagnosticTag, Location, NumberOrString,
+    Position, PublishDiagnosticsParams, Range, Url,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -762,6 +762,34 @@ fn only_the_effects_that_use_an_import_are_linted_again() {
     client.open(&later, "@init\n");
     assert_eq!(client.diagnostics(&other, 1), []);
     assert_eq!(client.diagnostics(&later, 1), []);
+    client.shutdown();
+}
+
+#[test]
+fn other_locations_are_hints() {
+    let client = Client::new();
+    let uri = client.uri("a.jsfx");
+    let text = "desc:a\n@init\nx = y;\nx = y;\n<? printf(\"x = y;\") ?>\n";
+    client.open(&uri, text);
+    let mut found: Vec<_> = client
+        .diagnostics(&uri, 1)
+        .into_iter()
+        .map(|issue| {
+            let is_faded = issue.tags == Some(vec![DiagnosticTag::UNNECESSARY]);
+            let Position { line, character } = issue.range.start;
+            (line, character, issue.severity.unwrap(), is_faded)
+        })
+        .collect();
+    found.sort_by_key(|issue| (issue.0, issue.1));
+    let (warning, hint) = (DiagnosticSeverity::WARNING, DiagnosticSeverity::HINT);
+    // Not in the generated code
+    let expected = [
+        (2, 0, warning, true),
+        (2, 4, warning, false),
+        (3, 0, hint, true),
+        (3, 4, hint, false),
+    ];
+    assert_eq!(found, expected);
     client.shutdown();
 }
 

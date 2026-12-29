@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 use uuid::Uuid;
 
@@ -64,6 +65,17 @@ impl Variable {
     }
     pub fn first_location(&self) -> Option<&Location> {
         self.accesses.first().map(|access| &access.info.location)
+    }
+    /// Where it's accessed, except `first_location`. Each location is only returned once.
+    pub fn other_locations(&self) -> Vec<Location> {
+        let mut found = HashSet::new();
+        self.accesses
+            .iter()
+            .map(|access| &access.info.location)
+            .filter(|location| found.insert(location.id()))
+            .skip(1)
+            .cloned()
+            .collect()
     }
     pub fn first_read(&self) -> Option<&access::TopLevel> {
         self.accesses.iter().find(|access| access.info.is_read())

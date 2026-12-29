@@ -12,6 +12,8 @@ const MAX_LINE_LEN: usize = 120;
 
 pub struct Issue {
     pub location: Location,
+    /// Other places with the same issue. Editors highlight them, but they are not reported as issues.
+    pub other_locations: Vec<Location>,
     pub text: String,
     pub kind: IssueKind,
     pub severity: Severity,
@@ -70,6 +72,17 @@ impl IssueTracker {
         location: impl Into<Option<&'a Location>>,
         text: String,
     ) {
+        self.add_with_others(issue_kind, location, Vec::new(), text);
+    }
+
+    /// Same as `add`, for an issue that is also in `other_locations`, but must only be reported once
+    pub fn add_with_others<'a>(
+        &mut self,
+        issue_kind: IssueKind,
+        location: impl Into<Option<&'a Location>>,
+        other_locations: Vec<Location>,
+        text: String,
+    ) {
         let Some(location) = location.into() else {
             unexpected!("Issue without location: {text}");
             return;
@@ -80,6 +93,7 @@ impl IssueTracker {
         });
         self.issues.push(Issue {
             location: location.clone(),
+            other_locations,
             severity,
             text,
             kind: issue_kind,
@@ -112,6 +126,7 @@ pub fn write_report(issues: &[Issue], writer: &mut impl Write) -> std::io::Resul
         text,
         kind,
         severity,
+        other_locations: _,
     } in issues
     {
         let (color_fn, severity_str): (fn(&str) -> ColoredString, _) = match severity {
