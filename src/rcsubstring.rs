@@ -214,12 +214,7 @@ impl RcSubString {
         if self.to_lower() == prefix.to_ascii_lowercase() {
             return Some(Self::empty());
         }
-        self.strip_prefix_case(prefix).and_then(|suffix| {
-            if suffix.as_str().starts_with('.') {
-                Some(suffix)
-            } else {
-                None
-            }
-        })
+        self.strip_prefix_case(prefix)
+            .filter(|suffix| suffix.as_str().starts_with('.'))
     }
 }

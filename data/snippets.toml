@@ -1,0 +1,104 @@
+# Snippets that the language server suggests. The name of the table is what to type.
+#
+# - `description`: shown next to the name
+# - `body`: in the syntax of the Language Server Protocol, indented with tabs. `$1`, `${2:default}`... are the parts to fill
+#   in, and `$0` is where the cursor ends. `{next_id}` is replaced with the next slider that is not used.
+# - `contexts`: where it's suggested. Names of sections, or "metadata" (the lines before the first section). If omitted,
+#   it's suggested in the code of all the sections. Functions can be called from any section, so sections are ignored in
+#   their body.
+
+[loop]
+description = "Repeat a number of times"
+body = '''
+loop(${1:count},
+	$0
+);'''
+
+[while]
+description = "Loop with a counter"
+body = '''
+${1:i} = 0;
+while(${1:i} < ${2:count}) (
+	$0
+	${1:i} += 1;
+);'''
+
+[whilecond]
+description = "Loop as long as a condition is true"
+body = '''
+while(${1:condition}) (
+	$0
+);'''
+
+[if]
+description = "Run code if a condition is true"
+body = '''
+${1:condition} ? (
+	$0
+);'''
+
+[ifelse]
+description = "Run code depending on a condition"
+body = '''
+${1:condition} ? (
+	$2
+) : (
+	$0
+);'''
+
+# Never suggested inside another function
+[function]
+description = "Function with empty local and global modifier"
+body = '''
+function ${1:name}(${2:args}) local() global() (
+	$0
+);'''
+
+[midi]
+description = "Receive MIDI messages and pass them through"
+contexts = ["block", "sample"]
+body = '''
+while(midirecv(${1:offset}, ${2:msg1}, ${3:msg2}, ${4:msg3})) (
+	$0
+	midisend(${1:offset}, ${2:msg1}, ${3:msg2}, ${4:msg3});
+);'''
+
+[file]
+description = "Read a file into memory"
+contexts = ["init", "slider", "block", "sample", "gfx"]
+body = '''
+${1:handle} = file_open(${2:slider1});
+${1:handle} >= 0 ? (
+	file_mem(${1:handle}, ${3:buf}, file_avail(${1:handle}));
+	file_close(${1:handle});
+);
+$0'''
+
+[click]
+description = "Run code when the left mouse button is pressed"
+contexts = ["gfx"]
+body = '''
+(mouse_cap & 1) && !(${1:last_cap} & 1) ? (
+	$0
+);
+${1:last_cap} = mouse_cap;'''
+
+[slider]
+description = "Slider"
+contexts = ["metadata"]
+body = "slider{next_id}:${1:name}=${2:0}<${3:0},${4:1},${5:0.01}>${6:Description}"
+
+[sliderlog]
+description = "Slider with a logarithmic scale, such as a frequency"
+contexts = ["metadata"]
+body = "slider{next_id}:${1:freq}=${2:1000}<${3:20},${4:20000},${5:1}:log>${6:Frequency (Hz)}"
+
+[sliderlist]
+description = "Slider with a list of choices. The maximum is the number of choices, minus 1."
+contexts = ["metadata"]
+body = "slider{next_id}:${1:mode}=${2:0}<0,${3:1},1{${4:Off,On}}>${5:Mode}"
+
+[sliderfile]
+description = "Slider that selects a file in a directory of REAPER's Data directory"
+contexts = ["metadata"]
+body = "slider{next_id}:/${1:directory}:${2:none}:${3:File}"

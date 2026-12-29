@@ -13,6 +13,7 @@ use super::code::{
     parse_sliders, split_sections,
 };
 use super::program_symbols::Linked;
+use super::snippets::{Snippet, Snippets};
 use crate::context::MaybeContext;
 use crate::functions::Fun;
 use crate::options::{option_names_in_metas, strip_options_prefix};
@@ -157,11 +158,20 @@ impl Items {
             BUILTIN,
         );
     }
+
+    /// `next_id` is the slider to insert, if any
+    fn snippet(&mut self, snippets: &Snippets, snippet: &Snippet, next_id: Option<usize>) {
+        // After the names of the user, but before the keywords that have the same name, such as `while`
+        let sort_text = format!("{USER}~{}", snippet.name);
+        let item = snippets.item(snippet, self.range, sort_text, next_id);
+        self.items.push(item);
+    }
 }
 
 pub struct Completer {
-    /// Whether the editor supports snippets, which are needed to put the cursor between parentheses
+    /// Whether the editor supports snippets, which are also needed to put the cursor between parentheses
     has_snippets: bool,
+    snippets: Snippets,
     functions: Vec<Rc<Fun>>,
     variables: Vec<Rc<BuiltinVar>>,
 }
@@ -171,6 +181,7 @@ impl Completer {
         let variables = get_builtin_vars().into_values();
         Self {
             has_snippets,
+            snippets: Snippets::new(),
             functions: get_builtin_funs()
                 .into_iter()
                 .filter(|fun| !fun.is_hidden)
@@ -206,7 +217,7 @@ impl Completer {
             if let Some((options, _)) = strip_options_prefix(before_cursor) {
                 return complete_options(metas, options, cursor, position);
             }
-            return complete_meta(metas, before_cursor, position);
+            return self.complete_meta(metas, before_cursor, position);
         }
 
         let (codes, current) = parse_code(source, &sections, cursor);
@@ -314,6 +325,49 @@ impl Completer {
             let has_params = !fun.args.is_empty();
             items.function(&fun.name, builtin_signature(fun), BUILTIN, has_params);
         }
+        // Parentheses are not added if there is already one, and a snippet would not fit either
+        if items.add_parens && items.namespace.is_empty() && !items.is_string {
+            for snippet in self.snippets.in_code(section) {
+                if function.is_none() || snippet.name != "function" {
+                    items.snippet(&self.snippets, snippet, None);
+                }
+            }
+        }
+    }
+
+    fn complete_meta(
+        &self,
+        metas: &str,
+        before_cursor: &str,
+        position: Position,
+    ) -> Vec<CompletionItem> {
+        let mut items = Items::new(before_cursor, position, false);
+        // Only complete the start of a line
+        if before_cursor.bytes().all(is_word_byte) {
+            for (name, detail) in METAS {
+                items.keyword(name, detail);
+            }
+            let last_id = parse_sliders(metas)
+                .filter_map(|slider| slider.id.parse::<usize>().ok())
+                .max();
+            let next_id = last_id.unwrap_or(0).saturating_add(1);
+            let next_id = (next_id <= crate::MAX_SLIDER_COUNT).then_some(next_id);
+            if let Some(id) = next_id {
+                items.keyword(
+                    &format!("slider{id}:"),
+                    "sliderN:variable=default<min,max,step>description",
+                );
+            }
+            for kind in SECTION_KINDS {
+                items.keyword(&format!("@{kind}"), "section");
+            }
+            if self.has_snippets {
+                for snippet in self.snippets.in_metas(next_id) {
+                    items.snippet(&self.snippets, snippet, next_id);
+                }
+            }
+        }
+        items.items
     }
 
     /// Adds sliders and variables. Builtins that are not available in `section` are skipped.
@@ -391,30 +445,6 @@ fn add_function_variables(
             }
         }
     }
-}
-
-fn complete_meta(metas: &str, before_cursor: &str, position: Position) -> Vec<CompletionItem> {
-    let mut items = Items::new(before_cursor, position, false);
-    // Only complete the start of a line
-    if before_cursor.bytes().all(is_word_byte) {
-        for (name, detail) in METAS {
-            items.keyword(name, detail);
-        }
-        let last_id = parse_sliders(metas)
-            .filter_map(|slider| slider.id.parse::<usize>().ok())
-            .max();
-        let next_id = last_id.unwrap_or(0).saturating_add(1);
-        if next_id <= crate::MAX_SLIDER_COUNT {
-            items.keyword(
-                &format!("slider{next_id}:"),
-                "sliderN:variable=default<min,max,step>description",
-            );
-        }
-        for kind in SECTION_KINDS {
-            items.keyword(&format!("@{kind}"), "section");
-        }
-    }
-    items.items
 }
 
 /// Completes the name of an option, except the ones that are already used
@@ -565,7 +595,8 @@ pub fn builtin_signature(fun: &Fun) -> String {
 #[cfg(test)]
 mod tests {
     use lsp_types::{
-        CompletionItem, CompletionTextEdit, Documentation, InsertTextFormat, Position,
+        CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation, InsertTextFormat,
+        Position,
     };
 
     use super::{Completer, resolve};
@@ -830,9 +861,76 @@ mod tests {
             assert_eq!(inserted(&format!("{source}{code}"), label), expected);
         }
         // Not supported by the editor
-        let items =
-            Completer::new(false).complete("@init\n", Position::new(1, 0), &Linked::default());
-        assert!(items.iter().all(|item| item.insert_text_format.is_none()));
+        for (source, line) in [("@init\n", 1), ("", 0)] {
+            let position = Position::new(line, 0);
+            let items = Completer::new(false).complete(source, position, &Linked::default());
+            assert!(items.iter().all(|item| item.insert_text_format.is_none()));
+        }
+    }
+
+    #[test]
+    fn snippets() {
+        let snippets = |source: &str| -> Vec<CompletionItem> {
+            let mut items = complete_linked(source, &Linked::default());
+            items.retain(|item| item.kind == Some(CompletionItemKind::SNIPPET));
+            items
+        };
+        let check = |source: &str, present: &[&str], absent: &[&str]| {
+            let items = snippets(source);
+            let has = |name: &&str| items.iter().any(|item| item.label == *name);
+            assert!(present.iter().all(has), "{source}: {items:?}");
+            assert!(!absent.iter().any(has), "{source}: {items:?}");
+        };
+        let sliders = ["slider", "sliderlog", "sliderlist", "sliderfile"];
+        check("|", &sliders, &["while", "midi"]);
+        check("desc:a\n|", &sliders, &["while"]);
+        check("|\n@init\n", &sliders, &["while"]);
+        let code = ["while", "loop", "if", "function"];
+        check("@init\n|", &code, &["slider", "midi", "click"]);
+        check("@init\n|", &["file"], &[]);
+        check("@serialize\n|", &code, &["file"]);
+        check("@block\n|", &["midi"], &["click"]);
+        check("@gfx\n|", &["click"], &["midi"]);
+        check(
+            "@init\nfunction f() ( | );",
+            &["while", "midi", "click"],
+            &["function", "slider"],
+        );
+        for source in [
+            "desc:|",
+            "options:|",
+            "@|",
+            "@init\no.|",
+            "@init\n#|",
+            "@init\n// |",
+            "@init\nwhi|(1)",
+            "@init\nfunction f(|)",
+        ] {
+            assert!(snippets(source).is_empty(), "{source}");
+        }
+
+        // The number of the slider is the next one
+        let source = "slider2:0<0,1,1>a\nslider7:0<0,1,1>b\nsli|\n@init\n";
+        let items = snippets(source);
+        assert_eq!(items.len(), sliders.len());
+        for item in items {
+            let Some(CompletionTextEdit::Edit(edit)) = item.text_edit else {
+                panic!("Expected an edit");
+            };
+            assert!(edit.new_text.starts_with("slider8:"), "{}", edit.new_text);
+            assert_eq!(edit.range.start, Position::new(2, 0));
+        }
+        assert!(snippets("slider256:0<0,1,1>a\n|\n@init\n").is_empty());
+
+        // Before the keyword that has the same name
+        let mut items = complete_linked("@init\nwhile|", &Linked::default());
+        items.retain(|item| item.label == "while");
+        items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+        let kinds: Vec<_> = items.iter().filter_map(|item| item.kind).collect();
+        assert_eq!(
+            kinds,
+            [CompletionItemKind::SNIPPET, CompletionItemKind::KEYWORD]
+        );
     }
 
     #[test]

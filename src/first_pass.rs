@@ -82,8 +82,8 @@ impl FirstPass {
             };
         }
         let source = &file.processed;
-        let (sections, first_section_pos) = parse_sections(source, file, issues, lexer_def);
-        let metas = parse_metas(source, file, first_section_pos, issues);
+        let sections = parse_sections(source, file, issues, lexer_def);
+        let metas = parse_metas(source, file, issues);
         Self {
             metas,
             sections,
@@ -171,6 +171,17 @@ impl FirstPass {
                     continue;
                 }
             };
+            // The sections of its own imports don't count. If the preprocessor failed, there is already an error.
+            if imported_file.pp_error.is_none()
+                && !Lines::new(&imported_file.processed)
+                    .any(|(line, _)| section_kind(line).is_some())
+            {
+                issues.add(
+                    IssueKind::ImportWithoutSection,
+                    location,
+                    format!("{import_path} has no @init or other section"),
+                );
+            }
             loaded.last_path = found;
             let imported = Self::from_file_with_loaded(&imported_file, issues, open_files, loaded);
             self.files.extend(imported.files);
@@ -221,31 +232,14 @@ impl FirstPass {
     }
 }
 
-fn try_get_chunk_of_kind(
-    section_kind: &'static str,
-    line: &RcSubString,
-    section_source: &RcSubString,
-    file: &Rc<File>,
-    line_pos: usize,
-    issues: &mut IssueTracker,
-) -> Option<Chunk> {
-    // Line must start with `@section_kind`
-    if !line.contains_at_pos(section_kind, "@".len()) {
-        return None;
-    }
-    // Immediately following should be either a whitespace (`isspace` in the official implementation) or the end of the line
-    let after_kind = line.substr("@".len() + section_kind.len()..);
-    if !after_kind.is_empty() && !after_kind.starts_with([' ', '\t', '\x0B', '\x0C', '\r']) {
-        return None;
-    }
-    let params = get_params(section_kind, line, file, line_pos, issues);
-    Some(Chunk {
-        source: section_source.clone(),
-        params,
-        ast: None,
-        file: file.clone(),
-        line_pos,
-    })
+/// Returns the section that `line` starts, or `None` if it's unknown
+pub fn section_kind(line: &str) -> Option<&'static str> {
+    let name = line
+        .strip_prefix('@')?
+        // `isspace` in the official implementation
+        .split([' ', '\t', '\x0B', '\x0C', '\r'])
+        .next()?;
+    crate::SECTION_KINDS.into_iter().find(|kind| *kind == name)
 }
 
 fn get_params(
@@ -336,21 +330,16 @@ fn parse_sections(
     file: &Rc<File>,
     issues: &mut IssueTracker,
     lexer_def: &LRNonStreamingLexerDef<lrlex::DefaultLexeme, u32>,
-) -> (IndexMap<&'static str, Section>, Option<usize>) {
+) -> IndexMap<&'static str, Section> {
     let mut sections = IndexMap::new();
 
-    // First section position is where Metas end
-    let mut first_section_pos = None;
     let mut char_pos = 0;
     // (?m) is multiline flag, so that ^ matches start of each line
     let regex = static_regex(r"(?m)^@");
-    'sections: for (line_idx, (line, line_len)) in Lines::new(source).enumerate() {
+    for (line_idx, (line, line_len)) in Lines::new(source).enumerate() {
         if !line.starts_with('@') {
             char_pos += line_len;
             continue;
-        }
-        if first_section_pos.is_none() {
-            first_section_pos = Some(char_pos);
         }
         let line_end = char_pos + line_len;
         let is_last_line = line_end >= source.len();
@@ -373,23 +362,19 @@ fn parse_sections(
         // All the EEL code
         let section_eel = source.substr(line_end..next_section_pos);
 
-        for section_kind in crate::SECTION_KINDS {
-            if let Some(mut chunk) = try_get_chunk_of_kind(
-                section_kind,
-                &section_header,
-                &section_eel,
-                file,
-                line_idx,
-                issues,
-            ) {
-                let section = sections
-                    .entry(section_kind)
-                    .or_insert_with(|| Section::new(section_kind));
-                chunk.parse(lexer_def, section.kind, issues);
-                section.chunks.push(chunk);
-                char_pos += line_len;
-                continue 'sections;
-            }
+        if let Some(kind) = section_kind(&section_header) {
+            let mut chunk = Chunk {
+                params: get_params(kind, &section_header, file, line_idx, issues),
+                source: section_eel,
+                ast: None,
+                file: file.clone(),
+                line_pos: line_idx,
+            };
+            let section = sections.entry(kind).or_insert_with(|| Section::new(kind));
+            chunk.parse(lexer_def, section.kind, issues);
+            section.chunks.push(chunk);
+            char_pos += line_len;
+            continue;
         }
         // Didn't find any matching section type
         let section_name = line;
@@ -410,5 +395,5 @@ fn parse_sections(
         );
         char_pos += line_len;
     }
-    (sections, first_section_pos)
+    sections
 }

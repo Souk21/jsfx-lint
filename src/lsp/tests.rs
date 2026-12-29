@@ -710,8 +710,8 @@ fn colors() {
 #[test]
 fn only_the_effects_that_use_an_import_are_linted_again() {
     let client = Client::new();
-    client.save("b.jsfx-inc", "import c.jsfx-inc\n");
-    client.save("c.jsfx-inc", "");
+    client.save("b.jsfx-inc", "import c.jsfx-inc\n@init\n");
+    client.save("c.jsfx-inc", "@init\n");
     let user = client.uri("a.jsfx");
     let other = client.uri("other.jsfx");
     client.open(&user, "desc:a\nimport b.jsfx-inc\n@init\nf();\n");

@@ -16,7 +16,6 @@ pub mod ref_arg_in_incompatible_mod;
 pub mod sample_section_without_audio_io;
 pub mod shadowed_args;
 pub mod slider_out_of_range;
-pub mod slider_without_description;
 pub mod sliders;
 pub mod sprintf_args;
 pub mod string_arg_in_local_mod;
@@ -62,7 +61,6 @@ pub fn get() -> Vec<Lint> {
         shadowed_args::lint,
         slider_out_of_range::lint,
         sliders::lint,
-        slider_without_description::lint,
         sprintf_args::lint,
         string_arg_in_local_mod::lint,
         too_many_params::lint,

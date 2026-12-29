@@ -36,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     docs.extend(generate_variables()?);
     generate_docs(&docs)?;
     generate_options()?;
+    generate_snippets()?;
     generate_globals()?;
     generate_config()?;
     Ok(())
@@ -153,6 +154,44 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     writeln!(writer, "{}", config)?;
+    Ok(())
+}
+
+/// The syntax is described at the top of `data/snippets.toml`
+fn generate_snippets() -> Result<(), Box<dyn std::error::Error>> {
+    let mut writer = get_writer("snippets.rs")?;
+    let path = env::current_dir()?.join("data/snippets.toml");
+    let table = fs::read_to_string(path)?.parse::<Table>()?;
+    let mut snippets = Vec::new();
+    for (name, snippet) in &table {
+        let text = |key: &str| {
+            let value = snippet.get(key).and_then(|value| value.as_str());
+            value.ok_or(format!("Snippet '{name}' has no `{key}`"))
+        };
+        let (description, body) = (text("description")?, text("body")?);
+        let contexts = match snippet.get("contexts") {
+            Some(contexts) => contexts
+                .as_array()
+                .ok_or(format!("`contexts` of snippet '{name}' is not an array"))?
+                .as_slice(),
+            None => &[],
+        };
+        let contexts = contexts
+            .iter()
+            .map(|context| {
+                context
+                    .as_str()
+                    .filter(|context| SECTION_KINDS.contains(context) || *context == "metadata")
+                    .ok_or(format!("Unknown context {context} in snippet '{name}'"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        snippets.push(quote! { (#name, #description, #body, &[#(#contexts),*]) });
+    }
+    let snippets = quote! {
+        /// Name, description, body and contexts
+        pub(crate) const SNIPPETS: &[(&str, &str, &str, &[&str])] = &[#(#snippets),*];
+    };
+    writeln!(writer, "{}", snippets)?;
     Ok(())
 }
 

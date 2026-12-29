@@ -164,8 +164,8 @@ impl<'a> Pins<'a> {
         let mut outputs = Vec::new();
         for meta in metas {
             match meta {
-                Meta::InPin(name) => inputs.push(name.as_str().trim()),
-                Meta::OutPin(name) => outputs.push(name.as_str().trim()),
+                Meta::InPin(name) => inputs.push(name.as_str()),
+                Meta::OutPin(name) => outputs.push(name.as_str()),
                 _ => {}
             }
         }
@@ -189,7 +189,10 @@ impl<'a> Pins<'a> {
         if !prefix.eq_ignore_ascii_case("spl") || idx.to_string() != channel {
             return None;
         }
-        let find = |pins: &[&'a str]| pins.get(idx).copied().filter(|name| !name.is_empty());
+        let find = |pins: &[&'a str]| {
+            let name = pins.get(idx)?.trim();
+            (!name.is_empty()).then_some(name)
+        };
         let input = find(&self.inputs);
         let output = find(&self.outputs);
         let short_input = input.map(|name| short_pin_name(name, ["in", "input"]));

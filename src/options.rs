@@ -78,8 +78,14 @@ fn is_punctuation(bytes: &[u8], token: &Range<usize>) -> bool {
 fn next_token(bytes: &[u8], from: usize) -> Option<Range<usize>> {
     let start = skip_spaces_and_comments(bytes, from);
     let first = *bytes.get(start)?;
+    let rest = bytes.get(start..).unwrap_or_default();
     let mut end = start + 1;
-    if is_word_start(first) {
+    if matches!(rest, [b'$', b'\'', _, b'\'', ..]) {
+        end = start + 4;
+    } else if is_word_start(first) || matches!(rest, [b'.', b'0'..=b'9', ..]) {
+        if rest.starts_with(b"$~") {
+            end += 1;
+        }
         while bytes
             .get(end)
             .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
@@ -163,6 +169,9 @@ mod tests {
         check("gmem=a-b", &["gmem", "b"]);
         for text in ["gmem", "gmem=", "gmem= "] {
             check(text, &["gmem"]);
+        }
+        for value in [".5", "$'a'", "$~7"] {
+            check(&format!("maxmem={value} no_meter"), &["maxmem", "no_meter"]);
         }
     }
 

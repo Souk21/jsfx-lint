@@ -387,3 +387,28 @@ fn symlinks_in_effects_are_followed() {
     assert_eq!(search("linked.inc"), Some(effects.join("link/linked.inc")));
     assert_eq!(search("missing.inc"), None);
 }
+
+#[test]
+fn import_without_section() {
+    for (source, expected) in [
+        ("", true),
+        ("function f() (1;);\n", true),
+        ("@unknown\n", true),
+        // `c` is still imported, but the official implementation reports an error
+        ("import c.jsfx-inc\n", true),
+        ("@init\n", false),
+        ("@gfx 10 20\n", false),
+        ("<? printf(\"@init\\n\"); ?>\n", false),
+        // The preprocessor error is enough
+        ("<? ( ?>\n", false),
+    ] {
+        let dir = TempDir::new(&[
+            ("a.jsfx", "desc:a\nimport b.jsfx-inc\n@init\nx = 1;\n"),
+            ("b.jsfx-inc", source),
+            ("c.jsfx-inc", "@init\ny = 1;\n"),
+        ]);
+        let (issues, _) = dir.lint("a.jsfx");
+        let count = issues.count(&IssueKind::ImportWithoutSection);
+        assert_eq!(count, usize::from(expected), "{source}");
+    }
+}

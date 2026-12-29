@@ -30,6 +30,7 @@ include! {concat!(env!("OUT_DIR"), "/functions.rs")}
 include! {concat!(env!("OUT_DIR"), "/variables.rs")}
 include! {concat!(env!("OUT_DIR"), "/docs.rs")}
 include! {concat!(env!("OUT_DIR"), "/options.rs")}
+include! {concat!(env!("OUT_DIR"), "/snippets.rs")}
 include! {concat!(env!("OUT_DIR"), "/globals.rs")}
 include! {concat!(env!("OUT_DIR"), "/config.rs")}
 
@@ -74,6 +75,7 @@ pub mod program;
 mod rcsubstring;
 mod scopes;
 mod section;
+mod slider_line;
 mod static_regex;
 mod symbols;
 mod value;

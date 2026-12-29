@@ -56,6 +56,7 @@ pub(crate) mod outline;
 pub(crate) mod program_symbols;
 pub(crate) mod references;
 pub(crate) mod semantic_tokens;
+mod snippets;
 pub(crate) mod symbol;
 #[cfg(test)]
 mod tests;

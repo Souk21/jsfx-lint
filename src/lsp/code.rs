@@ -6,12 +6,13 @@ use std::ops::Range;
 use lsp_types::{Position, Range as LspRange};
 
 use super::to_lsp_range;
-use crate::SECTION_KINDS;
+use crate::first_pass::section_kind;
 use crate::iterators::lines::Lines;
 use crate::line_table::LineTable;
 use crate::location::{LineCol, Location};
 use crate::program::Program;
 use crate::section::Chunk;
+use crate::slider_line::{self, SliderId, SliderValue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -550,17 +551,13 @@ pub fn split_sections(source: &str) -> (usize, Vec<SectionRange>) {
     let mut line_start = 0;
     for (line, line_len) in Lines::new(source) {
         let line_end = (line_start + line_len).min(source.len());
-        if let Some(header) = line.strip_prefix('@') {
+        if line.starts_with('@') {
             match sections.last_mut() {
                 Some(previous) => previous.range.end = line_start,
                 None => metas_end = line_start,
             }
-            let name = header
-                .split([' ', '\t', '\x0B', '\x0C', '\r'])
-                .next()
-                .unwrap_or_default();
             sections.push(SectionRange {
-                kind: SECTION_KINDS.into_iter().find(|kind| *kind == name),
+                kind: section_kind(line),
                 header_start: line_start,
                 range: line_end..source.len(),
             });
@@ -582,35 +579,37 @@ pub struct Slider<'a> {
     pub path: Option<&'a String>,
 }
 
+/// Also returns the sliders that are not complete yet
 pub fn parse_sliders(metas: &str) -> impl Iterator<Item = Slider<'_>> {
     let mut next_start = 0;
     Lines::new(metas).filter_map(move |(line, line_len)| {
         let line_start = next_start;
         next_start += line_len;
-        let (id, value) = line.strip_prefix("slider")?.split_once(':')?;
-        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        let SliderId::Valid(id) = slider_line::parse_id(line)? else {
             return None;
-        }
-        let (identifier, description) = if value.trim_start().starts_with('/') {
-            (None, value.rsplit(':').next())
-        } else if let Some((before, params)) = value.split_once('<') {
-            let identifier = before.split_once('=').map(|(identifier, _)| identifier);
-            (identifier, params.split_once('>').map(|(_, desc)| desc))
-        } else {
-            (None, value.split_once(',').map(|(_, desc)| desc))
         };
-        let identifier = identifier.map(str::trim).filter(|name| !name.is_empty());
-        let default_name_len = "slider".len() + id.len();
-        let range = identifier.map_or(line_start..line_start + default_name_len, |identifier| {
-            let spaces = value.len() - value.trim_start().len();
-            let start = line_start + default_name_len + ":".len() + spaces;
-            start..start + identifier.len()
-        });
+        let default_name = 0..id.end;
+        let (identifier, description) = match slider_line::parse_value(line, id.end + ":".len()) {
+            SliderValue::Path { description, .. } => (None, Some(description)),
+            SliderValue::IncompletePath => (None, None),
+            SliderValue::Params(params) => (params.identifier, params.description),
+        };
+        // Spaces before the `=` are a mistake reported by the linter, but it's still the name that was intended
+        let identifier = identifier
+            .and_then(|range| {
+                let len = line.get(range.clone())?.trim_end().len();
+                Some(range.start..range.start + len)
+            })
+            .filter(|range| !range.is_empty());
+        let name = identifier.clone().unwrap_or(default_name);
         Some(Slider {
-            id,
-            identifier,
-            description: description.unwrap_or_default().trim(),
-            range,
+            id: line.get(id)?,
+            identifier: identifier.and_then(|range| line.get(range)),
+            description: description
+                .and_then(|range| line.get(range))
+                .unwrap_or_default()
+                .trim(),
+            range: line_start + name.start..line_start + name.end,
             path: None,
         })
     })
