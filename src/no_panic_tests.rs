@@ -9,7 +9,9 @@ use crate::issue::write_report;
 use crate::lsp::completion::Completer;
 use crate::lsp::program_symbols::Linked;
 use crate::lsp::symbol::{Builtins, Document};
-use crate::lsp::{colors, definition, hover, inlay_hints, outline, references, semantic_tokens};
+use crate::lsp::{
+    colors, definition, hover, inlay_hints, outline, references, semantic_tokens, signature_help,
+};
 use lsp_types::{Color, Position, Range};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -94,6 +96,7 @@ fn exercise(source: &str) {
             definition::find(&document, position);
             references::find(&document, position, true);
             hover::hover(&document, position, None);
+            signature_help::signature_help(&document, position);
             definition::import_at(source, position);
             let color = Color {
                 red: 0.2,

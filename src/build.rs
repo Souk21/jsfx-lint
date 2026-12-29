@@ -455,10 +455,47 @@ fn generate_variables() -> Result<Docs, Box<dyn std::error::Error>> {
     Ok(docs)
 }
 
+/// Finds the descriptions of `params` in the documentation of a function. The syntax is described at the top of
+/// `data/functions.md`. Other lists can have the same syntax, so the ones that are not about parameters are ignored.
+fn parse_param_docs<'a>(doc: &'a str, params: &[&str]) -> Result<Vec<(&'a str, String)>, String> {
+    let mut found: Vec<(&str, String)> = Vec::new();
+    // Number of parameters that share the current description
+    let mut current = 0;
+    for line in doc.lines() {
+        if let Some(nested) = line.strip_prefix("  ").filter(|_| current > 0) {
+            for (_, text) in found.iter_mut().rev().take(current) {
+                text.push('\n');
+                text.push_str(nested);
+            }
+            continue;
+        }
+        current = 0;
+        let Some((names, text)) = line
+            .strip_prefix("- `")
+            .and_then(|item| item.split_once("`: "))
+        else {
+            continue;
+        };
+        let names: Vec<_> = names.split("`, `").collect();
+        if !names.iter().any(|name| params.contains(name)) {
+            continue;
+        }
+        for name in names {
+            if !params.contains(&name) || found.iter().any(|(other, _)| *other == name) {
+                return Err(format!("Unknown or duplicate parameter `{name}`: {line}"));
+            }
+            found.push((name, text.to_string()));
+            current += 1;
+        }
+    }
+    Ok(found)
+}
+
 fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
     let mut writer = get_writer("functions.rs")?;
     let mut functions = Vec::new();
     let mut keywords = Vec::new();
+    let mut signature_docs = Vec::new();
     let mut docs = Docs::new();
     for (line, is_first, doc) in declarations(&parse_entries("data/functions.md")?) {
         if let Some(signature) = line.strip_suffix("[keyword]") {
@@ -471,6 +508,7 @@ fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
         let mut name = None;
         let mut parsed_until = 0;
         let mut args = Vec::new();
+        let mut arg_names = Vec::new();
         let mut optional = false;
         let mut contexts: Option<Vec<&str>> = None;
         let mut has_side_effects = false;
@@ -498,6 +536,7 @@ fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
                     if is_ref {
                         arg = &arg[0..arg.len() - 1];
                     }
+                    arg_names.push(arg);
                     args.push(quote! {
                         Arg {
                             location: None,
@@ -530,6 +569,22 @@ fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
                 };
                 let uuid = Uuid::new_v4().to_string();
                 add_doc(&mut docs, name.unwrap_or_default(), is_first, doc);
+                let param_docs = parse_param_docs(doc, &arg_names)
+                    .map_err(|error| format!("{error} in data/functions.md: {line}"))?;
+                let is_documented = |arg: &&str| param_docs.iter().any(|(name, _)| name == arg);
+                if let Some(arg) = arg_names.iter().find(|arg| !is_documented(arg))
+                    && !is_hidden
+                {
+                    return Err(format!(
+                        "Parameter `{arg}` is not documented in data/functions.md: {line}"
+                    )
+                    .into());
+                }
+                let summary = doc.split("\n\n").next().unwrap_or_default().trim();
+                let param_docs = param_docs
+                    .iter()
+                    .map(|(name, text)| quote! { (#name, #text) });
+                signature_docs.push(quote! { #name => (#summary, &[#(#param_docs),*]) });
                 functions.push(quote! {
                     Rc::new(Fun {
                         uuid: uuid!(#uuid),
@@ -564,6 +619,13 @@ fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
         use crate::scopes::FunScope;
         /// Name and signature of the functions that are part of the syntax, so they are not in `get_builtin_funs`
         const BUILTIN_KEYWORDS: &[(&str, &str)] = &[#(#keywords),*];
+        /// First paragraph of the documentation of a function, and description of its parameters
+        fn get_signature_doc(name: &str) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+            Some(match name {
+                #(#signature_docs,)*
+                _ => return None,
+            })
+        }
         pub fn get_builtin_funs() -> Vec<Rc<Fun>> {
             vec![
                 #(#functions),*

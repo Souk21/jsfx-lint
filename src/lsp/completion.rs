@@ -1,6 +1,7 @@
 //! Completion, from the symbols found by `code.rs`
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
 use lsp_types::{
@@ -516,7 +517,7 @@ const fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-fn markdown(text: &str) -> Documentation {
+pub fn markdown(text: &str) -> Documentation {
     Documentation::MarkupContent(MarkupContent {
         kind: MarkupKind::Markdown,
         value: text.to_string(),
@@ -586,7 +587,13 @@ pub fn resolve(mut item: CompletionItem) -> CompletionItem {
 
 /// Same syntax as in `data/functions.md`, e.g. `foo(a, b*, [c, d])`
 pub fn builtin_signature(fun: &Fun) -> String {
+    builtin_signature_and_params(fun).0
+}
+
+/// Also returns the range of each parameter in the signature
+pub fn builtin_signature_and_params(fun: &Fun) -> (String, Vec<Range<usize>>) {
     let mut signature = format!("{}(", fun.name);
+    let mut params = Vec::new();
     let mut is_optional = false;
     for (idx, arg) in fun.args.iter().enumerate() {
         if idx > 0 {
@@ -596,13 +603,15 @@ pub fn builtin_signature(fun: &Fun) -> String {
             signature.push('[');
             is_optional = true;
         }
+        let start = signature.len();
         signature.push_str(&arg.name);
         if arg.is_ref {
             signature.push('*');
         }
+        params.push(start..signature.len());
     }
     signature.push_str(if is_optional { "])" } else { ")" });
-    signature
+    (signature, params)
 }
 
 #[cfg(test)]

@@ -266,15 +266,31 @@ impl Function {
     }
 
     pub fn signature(&self) -> String {
-        let params: Vec<_> = self
+        self.signature_and_params().0
+    }
+
+    /// Also returns the range of each parameter in the signature
+    pub fn signature_and_params(&self) -> (String, Vec<Range<usize>>) {
+        let names = self
             .lists
             .iter()
             .filter(|list| list.kind == ListKind::Params)
-            .flat_map(|list| &list.names)
-            .map(|(name, is_ref)| format!("{}{}", name.text, if *is_ref { "*" } else { "" }))
-            .collect();
-        let name = self.name.as_ref().map_or("", |name| &name.text);
-        format!("{name}({})", params.join(", "))
+            .flat_map(|list| &list.names);
+        let mut signature = format!("{}(", self.function_name());
+        let mut params = Vec::new();
+        for (idx, (name, is_ref)) in names.enumerate() {
+            if idx > 0 {
+                signature.push_str(", ");
+            }
+            let start = signature.len();
+            signature.push_str(&name.text);
+            if *is_ref {
+                signature.push('*');
+            }
+            params.push(start..signature.len());
+        }
+        signature.push(')');
+        (signature, params)
     }
 }
 

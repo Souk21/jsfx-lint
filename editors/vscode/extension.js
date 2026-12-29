@@ -195,6 +195,7 @@ async function start() {
       middleware: {
         provideDocumentColors: (document, token) =>
           provideColors(newClient, document, token),
+        provideCompletionItem: completeWithParameterHints,
       },
     },
   );
@@ -209,6 +210,29 @@ async function start() {
     // Not awaited, as `activate` would wait for the user to close the message
     showStartError(command, error);
   }
+}
+
+/**
+ * Shows the parameters of a function when it's accepted from the suggestions. VS Code only does it when the parenthesis is
+ * typed, not when it's inserted.
+ */
+async function completeWithParameterHints(document, position, context, token, next) {
+  const result = await next(document, position, context, token);
+  const items = Array.isArray(result) ? result : (result?.items ?? []);
+  for (const item of items) {
+    // The server puts the cursor between the parentheses if there are parameters
+    if (
+      item.kind === vscode.CompletionItemKind.Function &&
+      item.insertText instanceof vscode.SnippetString &&
+      item.insertText.value.endsWith("($1)$0")
+    ) {
+      item.command = {
+        command: "editor.action.triggerParameterHints",
+        title: "Show the parameters",
+      };
+    }
+  }
+  return result;
 }
 
 async function stop() {

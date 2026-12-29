@@ -301,6 +301,14 @@ impl<'a> Document<'a> {
         Some((self.to_range(range), option))
     }
 
+    /// Function called by the name that starts at a byte index
+    pub fn function_called_at(&self, start: usize) -> Option<Symbol<'_>> {
+        let call = self.own_occurrences().find(|occurrence| {
+            matches!(occurrence.kind, OccurrenceKind::Call(_)) && occurrence.name.start == start
+        })?;
+        self.resolve(&call)
+    }
+
     fn occurrence_at(&self, cursor: usize) -> Option<Occurrence<'_>> {
         // Two names can touch each other (e.g. `a#b`)
         self.own_occurrences()

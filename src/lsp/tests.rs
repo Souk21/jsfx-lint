@@ -446,6 +446,34 @@ fn completion() {
 }
 
 #[test]
+fn signature_help() {
+    let client = Client::new();
+    client.save("b.jsfx-inc", "@init\nfunction imported(a, b) (a + b;);\n");
+    let uri = client.uri("a.jsfx");
+    client.open(&uri, "desc:a\nimport b.jsfx-inc\n@init\nimported(1, 2);\n");
+    client.diagnostics(&uri, 1);
+    // Doesn't wait for the new text to be linted
+    let text = "desc:a\nimport b.jsfx-inc\n@init\nx = imported(1, max(2, ";
+    client.change(&uri, 2, text);
+    let help = |character: u32| {
+        let position = json!({"line": 3, "character": character});
+        let params = json!({"textDocument": {"uri": uri}, "position": position});
+        client.request("textDocument/signatureHelp", params)
+    };
+    assert_eq!(help(0), Value::Null);
+    let imported = help(16);
+    assert_eq!(imported["signatures"][0]["label"], "imported(a, b)");
+    assert_eq!(imported["activeParameter"], 1);
+    let max = help(23);
+    assert_eq!(max["signatures"][0]["label"], "max(x, y)");
+    let param = &max["signatures"][0]["parameters"][1];
+    assert_eq!(param["label"], json!([7, 8]));
+    assert_eq!(param["documentation"]["value"], "Values to compare");
+    client.diagnostics(&uri, 2);
+    client.shutdown();
+}
+
+#[test]
 fn definition() {
     let client = Client::new();
     let import = "desc:b\n<? printf(\"\\n\\n\"); ?>\n@init\n/* é😀 */ function imported(a) (this.x = a;);\nglobal = 1;\n<? printf(\"generated = 1;\"); ?>\n";

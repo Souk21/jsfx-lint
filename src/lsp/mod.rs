@@ -1,6 +1,6 @@
 //! Language server, over stdin and stdout. It publishes diagnostics, completes code, describes, finds and highlights symbols,
-//! shows the value of constant variables, and shows and edits colors. Hover can also show the values of the effects that are
-//! running in REAPER, and a request recompiles them.
+//! describes the parameters of the call being typed, shows the value of constant variables, and shows and edits colors. Hover
+//! can also show the values of the effects that are running in REAPER, and a request recompiles them.
 //!
 //! The main thread receives messages, and forwards document changes to a worker thread, which does the linting.
 //! A `Program` can't be sent between threads (it uses `Rc`), so it never leaves the worker.
@@ -23,7 +23,7 @@ use lsp_types::notification::{
 use lsp_types::request::{
     ColorPresentationRequest, Completion, DocumentColor, DocumentSymbolRequest, GotoDefinition,
     HoverRequest, InlayHintRequest, References, Request as _, ResolveCompletionItem,
-    SemanticTokensFullRequest,
+    SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::{
     ColorPresentation, ColorPresentationParams, ColorProviderCapability, CompletionItem,
@@ -32,7 +32,8 @@ use lsp_types::{
     DocumentColorParams, DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, HoverParams,
     InlayHintParams, Location, OneOf, Position, Range, ReferenceParams, SemanticTokens,
     SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams, ServerCapabilities,
-    TextDocumentIdentifier, TextDocumentPositionParams, TextDocumentSyncKind, Url,
+    SignatureHelp, SignatureHelpOptions, SignatureHelpParams, TextDocumentIdentifier,
+    TextDocumentPositionParams, TextDocumentSyncKind, Url,
 };
 
 use crate::file::File;
@@ -60,6 +61,7 @@ pub(crate) mod outline;
 pub(crate) mod program_symbols;
 pub(crate) mod references;
 pub(crate) mod semantic_tokens;
+pub(crate) mod signature_help;
 mod snippets;
 pub(crate) mod symbol;
 #[cfg(test)]
@@ -96,6 +98,10 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
             // Clients already ask for completion when a word is typed
             trigger_characters: Some([".", "#", "@"].map(String::from).to_vec()),
             resolve_provider: Some(true),
+            ..Default::default()
+        }),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(["(", ","].map(String::from).to_vec()),
             ..Default::default()
         }),
         definition_provider: Some(OneOf::Left(true)),
@@ -245,6 +251,11 @@ fn handle_messages(
                     }),
                     ResolveCompletionItem::METHOD => {
                         respond::<ResolveCompletionItem>(request, completion::resolve)
+                    }
+                    SignatureHelpRequest::METHOD => {
+                        respond::<SignatureHelpRequest>(request, |params| {
+                            signature_help(params, builtins, &documents, programs)
+                        })
                     }
                     GotoDefinition::METHOD => respond::<GotoDefinition>(request, |params| {
                         Some(go_to_definition(params, builtins, &documents, programs).into())
@@ -479,6 +490,23 @@ fn complete(
     } = params.text_document_position;
     documents.get(&uri).map_or_else(Vec::new, |text| {
         completer.complete(text, position, &first_context_of(&uri, programs).linked())
+    })
+}
+
+fn signature_help(
+    params: SignatureHelpParams,
+    builtins: &Builtins,
+    documents: &HashMap<Url, String>,
+    programs: &LintedPrograms,
+) -> Option<SignatureHelp> {
+    let TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri },
+        position,
+    } = params.text_document_position_params;
+    let text = documents.get(&uri)?;
+    contexts_of(&uri, programs).iter().find_map(|context| {
+        let linked = context.linked();
+        signature_help::signature_help(&Document::new(text, &linked, builtins), position)
     })
 }
 
