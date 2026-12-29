@@ -61,12 +61,12 @@ impl Fun {
     ) -> Vec<access::walker::Unreachable> {
         let walker = access::walker::Walker::new(context, Some(&*self));
         let (found, unreachable, returns, state) = walker.walk_body(body);
-        self.has_side_effects = has_assignment_to_mem_access(body)
+        self.has_side_effects = found.accesses.iter().any(|access| access.info.is_write())
             || fun_calls_in_this_fn
                 .iter()
                 .filter_map(|fun_call| fun_call.fun.as_ref())
                 .any(|fun| fun.has_side_effects)
-            || found.accesses.iter().any(|access| access.info.is_write());
+            || has_assignment_to_mem_access(body);
         self.scope = FunScope {
             uses_namespaces: through_call::uses_namespaces(&found.accesses),
             writes: through_call::collect_writes(&found.accesses, state, self),

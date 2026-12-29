@@ -117,6 +117,11 @@ fn exercise(source: &str) {
             references::find(&document, position, true);
             let _ = rename::prepare(&document, position);
             quick_fixes::conversions(&document, &uri, Range::new(position, position));
+            if column == 0 {
+                // Slower, as it parses the code
+                let end = Position::new(position.line, u32::MAX);
+                quick_fixes::extractions(&document, &uri, Range::new(position, end), true);
+            }
             for new_name in ["new", "b"] {
                 let _ = rename::rename(&document, position, new_name);
             }

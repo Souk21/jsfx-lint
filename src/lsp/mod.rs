@@ -108,6 +108,8 @@ struct Settings {
     lenses: LensSettings,
     /// Whether the client can show the references when a lens is clicked
     can_show_references: bool,
+    /// Whether the client can let the user rename a variable that was just created
+    can_start_rename: bool,
     /// Whether the client can ask the user to confirm some edits
     can_confirm_edits: bool,
 }
@@ -151,6 +153,7 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
             CodeActionOptions {
                 code_action_kinds: Some(vec![
                     CodeActionKind::QUICKFIX,
+                    CodeActionKind::REFACTOR_EXTRACT,
                     CodeActionKind::REFACTOR_REWRITE,
                 ]),
                 ..Default::default()
@@ -216,6 +219,10 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
             lenses: LensSettings::new(params.pointer("/initializationOptions/codeLens")),
             can_show_references: params
                 .pointer("/initializationOptions/showReferences")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            can_start_rename: params
+                .pointer("/initializationOptions/startRename")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             can_confirm_edits,
@@ -341,7 +348,9 @@ fn handle_messages(
                             .map(Some)
                     }),
                     CodeActionRequest::METHOD => respond::<CodeActionRequest>(request, |params| {
-                        let actions = find_quick_fixes(&params, builtins, &documents, programs);
+                        let can_rename = settings.can_start_rename;
+                        let actions =
+                            find_quick_fixes(&params, builtins, &documents, programs, can_rename);
                         Some(actions.into_iter().map(Into::into).collect())
                     }),
                     CodeLensRequest::METHOD => respond::<CodeLensRequest>(request, |params| {
@@ -826,6 +835,7 @@ fn find_quick_fixes(
     builtins: &Builtins,
     documents: &HashMap<Url, String>,
     programs: &LintedPrograms,
+    can_rename: bool,
 ) -> Vec<CodeAction> {
     let is_wanted = |wanted: &CodeActionKind| {
         params.context.only.as_ref().is_none_or(|kinds| {
@@ -841,8 +851,10 @@ fn find_quick_fixes(
     };
     let has_fixes = is_wanted(&CodeActionKind::QUICKFIX);
     let has_conversions = is_wanted(&CodeActionKind::REFACTOR_REWRITE);
+    let has_extractions = is_wanted(&CodeActionKind::REFACTOR_EXTRACT);
     let uri = &params.text_document.uri;
-    let Some(text) = documents.get(uri).filter(|_| has_fixes || has_conversions) else {
+    let is_any_wanted = has_fixes || has_conversions || has_extractions;
+    let Some(text) = documents.get(uri).filter(|_| is_any_wanted) else {
         return Vec::new();
     };
     let context = first_context_of(uri, programs);
@@ -858,6 +870,14 @@ fn find_quick_fixes(
     }
     if has_conversions {
         actions.extend(quick_fixes::conversions(&document, uri, params.range));
+    }
+    if has_extractions {
+        actions.extend(quick_fixes::extractions(
+            &document,
+            uri,
+            params.range,
+            can_rename,
+        ));
     }
     actions
 }

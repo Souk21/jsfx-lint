@@ -1,23 +1,30 @@
 //! Fixes for the issues that the editor shows. They are found from the tokens, so issues that don't match the code anymore
 //! are ignored. So are definitions that are not well formed, instead of guessing where to add or remove a name.
 //!
-//! `convert.rs` also suggests changes that are not related to an issue.
+//! `convert.rs` and `extract.rs` also suggest changes that are not related to an issue.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
 use lsp_types::{
-    CodeAction, CodeActionKind, Diagnostic, NumberOrString, Range as LspRange, TextEdit, Url,
-    WorkspaceEdit,
+    CodeAction, CodeActionKind, Command, Diagnostic, NumberOrString, Range as LspRange, TextEdit,
+    Url, WorkspaceEdit,
 };
+use serde_json::json;
 
 use super::code::{Function, ListKind, Name, TokenKind, find_position, tokenize};
+use super::position as lsp_position;
 use super::symbol::{Document, OccurrenceKind};
+use crate::line_table::LineTable;
 use crate::names::{Resolution, is_in_global_modifier, is_same_or_child, resolve_variable};
 use crate::rcsubstring::RcSubString;
 use crate::{IssueKind, string_to_issue_kind};
 
 mod convert;
+mod extract;
+
+/// Lets the user rename the variable at a position. Not in the protocol, so clients have to implement it.
+const RENAME: &str = "jsfx-lint.rename";
 
 /// Range to replace in the source, and its new text
 type Edit = (Range<usize>, String);
@@ -79,6 +86,39 @@ pub fn conversions(document: &Document, uri: &Url, range: LspRange) -> Vec<CodeA
             kind: Some(CodeActionKind::REFACTOR_REWRITE),
             edit: Some(to_workspace_edit(document, uri, edits)),
             ..Default::default()
+        })
+        .collect()
+}
+
+/// Suggests to move the selected expression to a new variable. If `can_rename`, the user can then choose its name.
+pub fn extractions(
+    document: &Document,
+    uri: &Url,
+    range: LspRange,
+    can_rename: bool,
+) -> Vec<CodeAction> {
+    let position = |position| Some(find_position(document.source, position)?.1);
+    let (Some(start), Some(end)) = (position(range.start), position(range.end)) else {
+        return Vec::new();
+    };
+    extract::find(document, &(start..end))
+        .into_iter()
+        .map(|extraction| {
+            let source = extraction.new_source.as_str();
+            let command = can_rename.then(|| {
+                let (line, column) =
+                    LineTable::new(source).line_and_utf16_col(source, extraction.name_start);
+                let arguments = vec![json!(uri), json!(lsp_position(line, column))];
+                Command::new("Rename".to_string(), RENAME.to_string(), Some(arguments))
+            });
+            let Fix { title, edits } = extraction.fix;
+            CodeAction {
+                title,
+                kind: Some(CodeActionKind::REFACTOR_EXTRACT),
+                edit: Some(to_workspace_edit(document, uri, edits)),
+                command,
+                ..Default::default()
+            }
         })
         .collect()
 }
@@ -555,6 +595,24 @@ fn parse_modifiers(source: &str, function: &Function) -> Option<Vec<Modifier>> {
         });
     }
     Some(modifiers)
+}
+
+/// Adds a name to a modifier, which is created if it doesn't exist
+fn declare(
+    source: &str,
+    function: &Function,
+    modifiers: &[Modifier],
+    kind: ListKind,
+    name: &str,
+) -> Option<Edit> {
+    if !modifiers.is_empty() {
+        return add_to_modifier(source, modifiers, kind, &[name]);
+    }
+    if !has_params(function) {
+        return None;
+    }
+    let end = function.signature_end;
+    Some((end..end, format!(" {}({name})", kind.detail())))
 }
 
 /// The modifier is added after the other ones if it doesn't exist.

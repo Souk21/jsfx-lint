@@ -133,6 +133,7 @@ exports.activate = (context) => {
     vscode.commands.registerCommand("jsfx-plus.restart", restart),
     // Not in the command palette, as it's only for the lenses of the server
     vscode.commands.registerCommand("jsfx-lint.showReferences", showReferences),
+    vscode.commands.registerCommand("jsfx-lint.rename", startRename),
   );
   vscode.workspace.textDocuments.forEach(onOpen);
   liveStatus.refresh();
@@ -201,8 +202,13 @@ async function start() {
         { scheme: "untitled", language: "jsfx" },
       ],
       // The protocol can't refresh colors, so this asks the server for its own notification. It also has no command to show
-      // references.
-      initializationOptions: { colorsChanged: true, showReferences: true, ...settings() },
+      // references, or to rename.
+      initializationOptions: {
+        colorsChanged: true,
+        showReferences: true,
+        startRename: true,
+        ...settings(),
+      },
       // Don't retry, and don't show a message as `start` does
       initializationFailedHandler: () => false,
       middleware: {
@@ -260,6 +266,18 @@ function showReferences(uri, position, locations) {
     converter.asPosition(position),
     locations.map(converter.asLocation),
   );
+}
+
+/** Moves the cursor to a variable that was just extracted, and lets the user choose its name */
+function startRename(uri, position) {
+  const converter = client?.protocol2CodeConverter;
+  if (!converter) {
+    return;
+  }
+  return vscode.commands.executeCommand("editor.action.rename", [
+    converter.asUri(uri),
+    converter.asPosition(position),
+  ]);
 }
 
 async function stop() {

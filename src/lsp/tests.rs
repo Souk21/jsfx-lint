@@ -1511,6 +1511,48 @@ fn convert_variable() {
     client.shutdown();
 }
 
+#[test]
+fn extract_variable() {
+    let client = Client::with_params(json!({
+        "capabilities": {},
+        "initializationOptions": {"startRename": true},
+    }));
+    let uri = client.uri("a.jsfx");
+    client.open(&uri, "desc:a\n@init\na = b * 2;\n");
+    let selection = Range::new(Position::new(2, 4), Position::new(2, 9));
+    let actions = |only: Value| {
+        client.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": uri},
+                "range": selection,
+                "context": {"diagnostics": [], "only": only},
+            }),
+        )
+    };
+    let start = Position::new(2, 0);
+    let found = actions(Value::Null);
+    assert_eq!(
+        found,
+        json!([{
+            "title": "Extract to global variable",
+            "kind": "refactor.extract",
+            "edit": {"changes": {uri.as_str(): [
+                {"range": Range::new(start, start), "newText": "new_var = b * 2;\n"},
+                {"range": selection, "newText": "new_var"},
+            ]}},
+            "command": {
+                "title": "Rename",
+                "command": "jsfx-lint.rename",
+                "arguments": [uri, start],
+            },
+        }])
+    );
+    assert_eq!(actions(json!(["refactor.extract"])), found);
+    assert_eq!(actions(json!(["refactor.rewrite"])), json!([]));
+    client.shutdown();
+}
+
 /// The editor sends back the name that the linter found
 #[test]
 fn quick_fix_for_a_typo() {

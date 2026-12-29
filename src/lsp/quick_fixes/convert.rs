@@ -8,9 +8,7 @@
 use std::cell::OnceCell;
 use std::ops::Range;
 
-use super::{
-    Edit, Fix, Listed, Modifier, add_to_modifier, has_params, parse_modifiers, remove_from_modifier,
-};
+use super::{Edit, Fix, Listed, Modifier, declare, parse_modifiers, remove_from_modifier};
 use crate::lsp::code::{Code, Function, ListKind, Token, TokenKind, tokenize};
 use crate::lsp::rename::{OtherUse, other_use_of_instance};
 use crate::lsp::symbol::{Document, OccurrenceKind, Symbol};
@@ -378,15 +376,7 @@ impl<'a> Variable<'a> {
             }
         }
         if is_needed && !is_listed {
-            edits.push(if modifiers.is_empty() {
-                if !has_params(self.function) {
-                    return None;
-                }
-                let end = self.function.signature_end;
-                (end..end, format!(" {}({})", kind.detail(), self.text))
-            } else {
-                add_to_modifier(source, modifiers, kind, &[&self.text])?
-            });
+            edits.push(declare(source, self.function, modifiers, kind, &self.text)?);
         }
         Some(edits)
     }
