@@ -22,7 +22,7 @@ try {
     path.join(bin, "THIRD_PARTY_LICENSES"),
   );
   const vsce = require.resolve("@vscode/vsce/vsce");
-  const output = `jsfx-lint-${target}.vsix`;
+  const output = `jsfx-plus-${target}.vsix`;
   execFileSync(process.execPath, [vsce, "package", "--target", target, "-o", output], {
     cwd: __dirname,
     stdio: "inherit",

@@ -1,8 +1,8 @@
 const vscode = require("vscode");
 
-const LIVE_VALUES_SETTING = "jsfx-lint.liveValues";
-const RECOMPILE_SETTING = "jsfx-lint.recompileOnSave";
-const MENU_COMMAND = "jsfx-lint.selectLiveInstance";
+const LIVE_VALUES_SETTING = "jsfx-plus.liveValues";
+const RECOMPILE_SETTING = "jsfx-plus.recompileOnSave";
+const MENU_COMMAND = "jsfx-plus.selectLiveInstance";
 /** The state of REAPER can only be polled. Longer than the delay before the server tries again a REAPER that didn't respond. */
 const POLL_DELAY = 6000;
 const MAX_LABEL_LENGTH = 40;
@@ -35,7 +35,7 @@ class LiveStatus {
     this.whenReady = whenReady;
     this.restart = restart;
     this.item = vscode.window.createStatusBarItem(
-      "jsfx-lint.live",
+      "jsfx-plus.live",
       vscode.StatusBarAlignment.Right,
       100,
     );
@@ -99,7 +99,7 @@ class LiveStatus {
     try {
       return await client.sendRequest("jsfx-lint/liveInstances", { uri, isBackground });
     } catch (error) {
-      console.error("jsfx-lint: could not list the running effects", error);
+      console.error("jsfx-plus: could not list the running effects", error);
       return undefined;
     }
   }
@@ -123,7 +123,7 @@ class LiveStatus {
         // Compilation errors are in the status bar, as they are frequent
         this.showFailures(result, false);
       } catch (error) {
-        console.error("jsfx-lint: could not recompile", error);
+        console.error("jsfx-plus: could not recompile", error);
       }
       await this.refresh();
     }, SAVE_DELAY);
@@ -261,7 +261,7 @@ class LiveStatus {
         {
           label: "Show JSFX+ Panel",
           description: "Instances, watchlist, memory and REPL",
-          run: () => vscode.commands.executeCommand("jsfx-lint.showLiveViews"),
+          run: () => vscode.commands.executeCommand("jsfx-plus.showLiveViews"),
         },
         {
           label: "Refresh",
@@ -290,7 +290,7 @@ class LiveStatus {
       { label: "Restart Language Server", run: () => this.restart() },
       {
         label: "Open Settings",
-        run: () => vscode.commands.executeCommand("workbench.action.openSettings", "jsfx-lint"),
+        run: () => vscode.commands.executeCommand("workbench.action.openSettings", "jsfx-plus"),
       },
     );
     return items;

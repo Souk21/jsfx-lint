@@ -134,7 +134,7 @@ mod tests {
         let found = settings.as_object().unwrap().iter().filter(|(name, _)| {
             ["inlayHints", "hover", "codeLens"]
                 .iter()
-                .any(|group| name.starts_with(&format!("jsfx-lint.{group}.")))
+                .any(|group| name.starts_with(&format!("jsfx-plus.{group}.")))
         });
         let mut found: Vec<_> = found
             .map(|(name, setting)| {
@@ -145,10 +145,10 @@ mod tests {
         found.sort();
         let mut expected: Vec<_> = HintKind::ALL
             .iter()
-            .map(|kind| format!("jsfx-lint.inlayHints.{}", kind.name()))
+            .map(|kind| format!("jsfx-plus.inlayHints.{}", kind.name()))
             .collect();
-        expected.push("jsfx-lint.hover.thisObjects".to_string());
-        expected.push("jsfx-lint.codeLens.references".to_string());
+        expected.push("jsfx-plus.hover.thisObjects".to_string());
+        expected.push("jsfx-plus.codeLens.references".to_string());
         expected.sort();
         assert_eq!(found, expected);
     }

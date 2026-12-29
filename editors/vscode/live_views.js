@@ -2,12 +2,12 @@ const vscode = require("vscode");
 const { describe, findDocument, isEnabled } = require("./live");
 const { LiveInstances } = require("./live_instances");
 
-const WATCHLIST = "jsfx-lint.watchlist";
-const MEMORY = "jsfx-lint.memory";
-const REPL = "jsfx-lint.repl";
-const MENU_COMMAND = "jsfx-lint.selectWatchedInstance";
-const CLEAR_COMMAND = "jsfx-lint.clearRepl";
-const SHOW_COMMAND = "jsfx-lint.showLiveViews";
+const WATCHLIST = "jsfx-plus.watchlist";
+const MEMORY = "jsfx-plus.memory";
+const REPL = "jsfx-plus.repl";
+const MENU_COMMAND = "jsfx-plus.selectWatchedInstance";
+const CLEAR_COMMAND = "jsfx-plus.clearRepl";
+const SHOW_COMMAND = "jsfx-plus.showLiveViews";
 /** Page of each view, in `media/` */
 const PAGES = {
   [WATCHLIST]: "watchlist",
@@ -145,7 +145,7 @@ class LiveViews {
       const uri = client?.code2ProtocolConverter.asUri(this.document.uri);
       return await client?.sendRequest(method, { ...params, uri });
     } catch (error) {
-      console.error(`jsfx-lint: ${method} failed`, error);
+      console.error(`jsfx-plus: ${method} failed`, error);
     }
   }
 

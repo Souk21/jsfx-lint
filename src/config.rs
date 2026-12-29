@@ -89,7 +89,7 @@ mod tests {
         let manifest = include_str!("../editors/vscode/package.json");
         let manifest: Value = serde_json::from_str(manifest).unwrap();
         let settings = &manifest["contributes"]["configuration"]["properties"];
-        let lints = settings["jsfx-lint.lints"]["properties"]
+        let lints = settings["jsfx-plus.lints"]["properties"]
             .as_object()
             .unwrap();
         let defaults: HashMap<_, _> = lints

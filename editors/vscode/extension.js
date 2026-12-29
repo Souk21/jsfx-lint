@@ -7,16 +7,16 @@ const { LIVE_VALUES_SETTING, LiveStatus } = require("./live");
 const { LiveTransport } = require("./live_transport");
 const { LiveViews } = require("./live_views");
 
-const PATH_SETTING = "jsfx-lint.path";
-const LINTS_SETTING = "jsfx-lint.lints";
+const PATH_SETTING = "jsfx-plus.path";
+const LINTS_SETTING = "jsfx-plus.lints";
 /** Groups of settings */
-const INLAY_HINTS_SETTING = "jsfx-lint.inlayHints";
-const HOVER_SETTING = "jsfx-lint.hover";
-const CODE_LENS_SETTING = "jsfx-lint.codeLens";
+const INLAY_HINTS_SETTING = "jsfx-plus.inlayHints";
+const HOVER_SETTING = "jsfx-plus.hover";
+const CODE_LENS_SETTING = "jsfx-plus.codeLens";
 /** Start of a section. Unlike `desc:`, it's unlikely in other kinds of files, and also in the ones to import. */
 const SECTION = /^@(init|slider|block|sample|serialize|gfx)\b/m;
 /** Scheme of the read-only documents that show the output of the preprocessor */
-const EXPANSION_SCHEME = "jsfx-lint-expansion";
+const EXPANSION_SCHEME = "jsfx-plus-expansion";
 
 class Client extends LanguageClient {
   isStarting = true;
@@ -125,9 +125,9 @@ exports.activate = (context) => {
       }
       computedColors.delete(document.uri.toString());
     }),
-    vscode.commands.registerCommand("jsfx-lint.expandBlock", () => expand(true)),
-    vscode.commands.registerCommand("jsfx-lint.expandFile", () => expand(false)),
-    vscode.commands.registerCommand("jsfx-lint.restart", restart),
+    vscode.commands.registerCommand("jsfx-plus.expandBlock", () => expand(true)),
+    vscode.commands.registerCommand("jsfx-plus.expandFile", () => expand(false)),
+    vscode.commands.registerCommand("jsfx-plus.restart", restart),
     // Not in the command palette, as it's only for the lenses of the server
     vscode.commands.registerCommand("jsfx-lint.showReferences", showReferences),
   );
@@ -168,7 +168,7 @@ async function detectLanguage(document) {
     await vscode.languages.setTextDocumentLanguage(document, "jsfx");
   } catch (error) {
     // It may have been closed already
-    console.error("jsfx-lint: could not set the language", error);
+    console.error("jsfx-plus: could not set the language", error);
   }
 }
 
@@ -188,8 +188,8 @@ function restart() {
 async function start() {
   const command = binaryPath();
   const newClient = new Client(
-    "jsfx-lint",
-    "jsfx-lint",
+    "jsfx-plus",
+    "JSFX+",
     { command, args: ["--lsp"] },
     {
       // Only these schemes, to ignore read-only documents such as the old side of a git diff
@@ -268,7 +268,7 @@ async function stop() {
     await oldClient?.dispose();
   } catch (error) {
     // The server may have crashed already
-    console.error("jsfx-lint: could not stop the server", error);
+    console.error("jsfx-plus: could not stop the server", error);
   }
 }
 
@@ -323,7 +323,7 @@ async function updateComputedColors(client, uri) {
   try {
     await provideColors(client, document, source.token);
   } catch (error) {
-    console.error("jsfx-lint: could not update the colors", error);
+    console.error("jsfx-plus: could not update the colors", error);
   } finally {
     source.dispose();
   }
@@ -438,7 +438,7 @@ async function sendSettings() {
     });
   } catch (error) {
     // The server may have crashed
-    console.error("jsfx-lint: could not send the settings", error);
+    console.error("jsfx-plus: could not send the settings", error);
   }
 }
 

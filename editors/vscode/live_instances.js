@@ -1,16 +1,16 @@
 const vscode = require("vscode");
 const { countInstances, describe, findDocument, isEnabled, showError } = require("./live");
 
-const VIEW = "jsfx-lint.instances";
-const SELECT_COMMAND = "jsfx-lint.showInstance";
+const VIEW = "jsfx-plus.instances";
+const SELECT_COMMAND = "jsfx-plus.showInstance";
 /** What each command resets, see `LiveStatus.recompileManually` */
 const RECOMPILE_COMMANDS = {
-  "jsfx-lint.recompile": "none",
-  "jsfx-lint.recompileVariables": "variables",
-  "jsfx-lint.recompileAll": "all",
+  "jsfx-plus.recompile": "none",
+  "jsfx-plus.recompileVariables": "variables",
+  "jsfx-plus.recompileAll": "all",
 };
 /** Why the view is empty, or `"running"`. `viewsWelcome` in `package.json` has a text for each one. */
-const STATE_KEY = "jsfx-lint.instancesState";
+const STATE_KEY = "jsfx-plus.instancesState";
 const DELAY = 1000;
 
 /**
@@ -58,7 +58,7 @@ class LiveInstances {
         ),
       ),
       vscode.commands.registerCommand(
-        "jsfx-lint.goToLiveError",
+        "jsfx-plus.goToLiveError",
         run((location) => liveStatus.goToError(location)),
       ),
     ];
@@ -193,7 +193,7 @@ function createError(parent, { lastError, errorLocation }) {
   item.iconPath = new vscode.ThemeIcon("error", new vscode.ThemeColor("list.errorForeground"));
   if (errorLocation) {
     item.command = {
-      command: "jsfx-lint.goToLiveError",
+      command: "jsfx-plus.goToLiveError",
       title: "Go to Error",
       arguments: [errorLocation],
     };

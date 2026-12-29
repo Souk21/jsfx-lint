@@ -1,7 +1,7 @@
 {
-    "name": "jsfx-lint",
-    "displayName": "jsfx-lint",
-    "description": "Syntax highlighting for JSFX (REAPER's audio plugin language), completion, go to definition, and reports issues while typing",
+    "name": "jsfx-plus",
+    "displayName": "JSFX+ for VS Code",
+    "description": "JSFX language support for REAPER: completion, linting, go to definition, rename, and live values of the running effects",
     "version": "0.4.2",
     "publisher": "souk21",
     "private": true,
@@ -40,71 +40,71 @@
         ],
         "commands": [
             {
-                "command": "jsfx-lint.expandBlock",
+                "command": "jsfx-plus.expandBlock",
                 "category": "JSFX",
                 "title": "Expand Preprocessor Block at Caret"
             },
             {
-                "command": "jsfx-lint.expandFile",
+                "command": "jsfx-plus.expandFile",
                 "category": "JSFX",
                 "title": "Expand Preprocessor Blocks in Entire File"
             },
             {
-                "command": "jsfx-lint.selectLiveInstance",
+                "command": "jsfx-plus.selectLiveInstance",
                 "category": "JSFX+",
                 "title": "Options"
             },
             {
-                "command": "jsfx-lint.showLiveViews",
+                "command": "jsfx-plus.showLiveViews",
                 "category": "JSFX",
                 "title": "Show JSFX+ Panel"
             },
             {
-                "command": "jsfx-lint.selectWatchedInstance",
+                "command": "jsfx-plus.selectWatchedInstance",
                 "category": "JSFX",
                 "title": "Choose Instance"
             },
             {
-                "command": "jsfx-lint.clearRepl",
+                "command": "jsfx-plus.clearRepl",
                 "category": "JSFX",
                 "title": "Clear REPL",
                 "icon": "$(clear-all)"
             },
             {
-                "command": "jsfx-lint.recompile",
+                "command": "jsfx-plus.recompile",
                 "category": "JSFX",
                 "title": "Recompile",
                 "icon": "$(refresh)"
             },
             {
-                "command": "jsfx-lint.recompileVariables",
+                "command": "jsfx-plus.recompileVariables",
                 "category": "JSFX",
                 "title": "Recompile and Clear Variables"
             },
             {
-                "command": "jsfx-lint.recompileAll",
+                "command": "jsfx-plus.recompileAll",
                 "category": "JSFX",
                 "title": "Recompile and Reset Everything"
             },
             {
-                "command": "jsfx-lint.play",
+                "command": "jsfx-plus.play",
                 "category": "JSFX",
                 "title": "Play in REAPER (JSFX+)",
                 "icon": "$(play)"
             },
             {
-                "command": "jsfx-lint.stop",
+                "command": "jsfx-plus.stop",
                 "category": "JSFX",
                 "title": "Stop in REAPER (JSFX+)",
                 "icon": "$(debug-stop)"
             },
             {
-                "command": "jsfx-lint.togglePlay",
+                "command": "jsfx-plus.togglePlay",
                 "category": "JSFX",
                 "title": "Play/Stop in REAPER (JSFX+)"
             },
             {
-                "command": "jsfx-lint.restart",
+                "command": "jsfx-plus.restart",
                 "category": "JSFX",
                 "title": "Restart Language Server"
             }
@@ -112,153 +112,153 @@
         "viewsContainers": {
             "panel": [
                 {
-                    "id": "jsfx-lint-live",
+                    "id": "jsfx-plus-live",
                     "title": "JSFX+",
                     "icon": "$(pulse)"
                 }
             ]
         },
         "views": {
-            "jsfx-lint-live": [
+            "jsfx-plus-live": [
                 {
-                    "id": "jsfx-lint.instances",
+                    "id": "jsfx-plus.instances",
                     "name": "Instances",
                     "icon": "$(blank)",
-                    "when": "config.jsfx-lint.liveValues"
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "id": "jsfx-lint.watchlist",
+                    "id": "jsfx-plus.watchlist",
                     "name": "Watchlist",
                     "icon": "$(blank)",
                     "type": "webview",
-                    "when": "config.jsfx-lint.liveValues"
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "id": "jsfx-lint.memory",
+                    "id": "jsfx-plus.memory",
                     "name": "Memory",
                     "icon": "$(blank)",
                     "type": "webview",
-                    "when": "config.jsfx-lint.liveValues"
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "id": "jsfx-lint.repl",
+                    "id": "jsfx-plus.repl",
                     "name": "REPL",
                     "icon": "$(blank)",
                     "type": "webview",
-                    "when": "config.jsfx-lint.liveValues"
+                    "when": "config.jsfx-plus.liveValues"
                 }
             ]
         },
         "viewsWelcome": [
             {
-                "view": "jsfx-lint.instances",
+                "view": "jsfx-plus.instances",
                 "contents": "No JSFX file open.",
-                "when": "jsfx-lint.instancesState == noFile"
+                "when": "jsfx-plus.instancesState == noFile"
             },
             {
-                "view": "jsfx-lint.instances",
-                "contents": "Language server not responding.\n[Restart](command:jsfx-lint.restart)",
-                "when": "jsfx-lint.instancesState == noServer"
+                "view": "jsfx-plus.instances",
+                "contents": "Language server not responding.\n[Restart](command:jsfx-plus.restart)",
+                "when": "jsfx-plus.instancesState == noServer"
             },
             {
-                "view": "jsfx-lint.instances",
+                "view": "jsfx-plus.instances",
                 "contents": "Not connected to REAPER.",
-                "when": "jsfx-lint.instancesState == disconnected"
+                "when": "jsfx-plus.instancesState == disconnected"
             },
             {
-                "view": "jsfx-lint.instances",
+                "view": "jsfx-plus.instances",
                 "contents": "This file is not running in REAPER.",
-                "when": "jsfx-lint.instancesState == unused"
+                "when": "jsfx-plus.instancesState == unused"
             }
         ],
         "menus": {
             "view/title": [
                 {
-                    "command": "jsfx-lint.clearRepl",
-                    "when": "view == jsfx-lint.repl",
+                    "command": "jsfx-plus.clearRepl",
+                    "when": "view == jsfx-plus.repl",
                     "group": "navigation"
                 },
                 {
-                    "command": "jsfx-lint.recompile",
-                    "when": "view == jsfx-lint.instances && jsfx-lint.instancesState == running",
+                    "command": "jsfx-plus.recompile",
+                    "when": "view == jsfx-plus.instances && jsfx-plus.instancesState == running",
                     "group": "navigation"
                 },
                 {
-                    "command": "jsfx-lint.recompileVariables",
-                    "when": "view == jsfx-lint.instances && jsfx-lint.instancesState == running",
+                    "command": "jsfx-plus.recompileVariables",
+                    "when": "view == jsfx-plus.instances && jsfx-plus.instancesState == running",
                     "group": "recompile@1"
                 },
                 {
-                    "command": "jsfx-lint.recompileAll",
-                    "when": "view == jsfx-lint.instances && jsfx-lint.instancesState == running",
+                    "command": "jsfx-plus.recompileAll",
+                    "when": "view == jsfx-plus.instances && jsfx-plus.instancesState == running",
                     "group": "recompile@2"
                 }
             ],
             "view/item/context": [
                 {
-                    "command": "jsfx-lint.recompile",
-                    "when": "view == jsfx-lint.instances && viewItem =~ /^(all|instance)$/",
+                    "command": "jsfx-plus.recompile",
+                    "when": "view == jsfx-plus.instances && viewItem =~ /^(all|instance)$/",
                     "group": "inline"
                 },
                 {
-                    "command": "jsfx-lint.recompile",
-                    "when": "view == jsfx-lint.instances && viewItem =~ /^(all|instance)$/",
+                    "command": "jsfx-plus.recompile",
+                    "when": "view == jsfx-plus.instances && viewItem =~ /^(all|instance)$/",
                     "group": "recompile@1"
                 },
                 {
-                    "command": "jsfx-lint.recompileVariables",
-                    "when": "view == jsfx-lint.instances && viewItem =~ /^(all|instance)$/",
+                    "command": "jsfx-plus.recompileVariables",
+                    "when": "view == jsfx-plus.instances && viewItem =~ /^(all|instance)$/",
                     "group": "recompile@2"
                 },
                 {
-                    "command": "jsfx-lint.recompileAll",
-                    "when": "view == jsfx-lint.instances && viewItem =~ /^(all|instance)$/",
+                    "command": "jsfx-plus.recompileAll",
+                    "when": "view == jsfx-plus.instances && viewItem =~ /^(all|instance)$/",
                     "group": "recompile@3"
                 }
             ],
             "commandPalette": [
                 {
-                    "command": "jsfx-lint.recompile",
-                    "when": "config.jsfx-lint.liveValues"
+                    "command": "jsfx-plus.recompile",
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "command": "jsfx-lint.recompileVariables",
-                    "when": "config.jsfx-lint.liveValues"
+                    "command": "jsfx-plus.recompileVariables",
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "command": "jsfx-lint.recompileAll",
-                    "when": "config.jsfx-lint.liveValues"
+                    "command": "jsfx-plus.recompileAll",
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "command": "jsfx-lint.play",
-                    "when": "config.jsfx-lint.liveValues"
+                    "command": "jsfx-plus.play",
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "command": "jsfx-lint.stop",
-                    "when": "config.jsfx-lint.liveValues"
+                    "command": "jsfx-plus.stop",
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "command": "jsfx-lint.togglePlay",
-                    "when": "config.jsfx-lint.liveValues"
+                    "command": "jsfx-plus.togglePlay",
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "command": "jsfx-lint.selectWatchedInstance",
-                    "when": "config.jsfx-lint.liveValues"
+                    "command": "jsfx-plus.selectWatchedInstance",
+                    "when": "config.jsfx-plus.liveValues"
                 },
                 {
-                    "command": "jsfx-lint.clearRepl",
+                    "command": "jsfx-plus.clearRepl",
                     "when": "false"
                 },
                 {
-                    "command": "jsfx-lint.expandBlock",
+                    "command": "jsfx-plus.expandBlock",
                     "when": "editorLangId == jsfx && resourceScheme =~ /^(file|untitled)$/"
                 },
                 {
-                    "command": "jsfx-lint.expandFile",
+                    "command": "jsfx-plus.expandFile",
                     "when": "editorLangId == jsfx && resourceScheme =~ /^(file|untitled)$/"
                 },
                 {
-                    "command": "jsfx-lint.selectLiveInstance",
+                    "command": "jsfx-plus.selectLiveInstance",
                     "when": "editorLangId == jsfx && resourceScheme =~ /^(file|untitled)$/"
                 }
             ]
@@ -338,67 +338,67 @@
             }
         },
         "configuration": {
-            "title": "jsfx-lint",
+            "title": "JSFX+",
             "properties": {
-                "jsfx-lint.path": {
+                "jsfx-plus.path": {
                     "type": "string",
                     "default": "",
                     "scope": "machine-overridable",
                     "markdownDescription": "Path of the `jsfx-lint` binary: absolute, starting with `~/`, or a command name to look for in `PATH`. `eel_pp` must be in the same directory as the binary. If empty, the one included in the extension is used."
                 },
-                "jsfx-lint.liveValues": {
+                "jsfx-plus.liveValues": {
                     "type": "boolean",
                     "default": false,
                     "scope": "machine",
                     "markdownDescription": "Show the values of variables on hover, from the effects that are running in REAPER. It needs JSFX+, the modified JSFX library. This creates `~/.jsfx-live`, which makes REAPER listen for local connections. Turning it off deletes it."
                 },
-                "jsfx-lint.recompileOnSave": {
+                "jsfx-plus.recompileOnSave": {
                     "type": "boolean",
                     "default": true,
                     "scope": "machine",
-                    "markdownDescription": "When a file is saved, recompile the effects that use it in REAPER, like the IDE of REAPER does. This can reset their variables. Auto save is ignored. It only works if `#jsfx-lint.liveValues#` is on."
+                    "markdownDescription": "When a file is saved, recompile the effects that use it in REAPER, like the IDE of REAPER does. This can reset their variables. Auto save is ignored. It only works if `#jsfx-plus.liveValues#` is on."
                 },
-                "jsfx-lint.inlayHints.constants": {
+                "jsfx-plus.inlayHints.constants": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show the value of the variables that never change, where they are read."
                 },
-                "jsfx-lint.inlayHints.sliders": {
+                "jsfx-plus.inlayHints.sliders": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show `sliderN` next to the variables of the sliders."
                 },
-                "jsfx-lint.inlayHints.pins": {
+                "jsfx-plus.inlayHints.pins": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show the names of the channels next to `splN`, from `in_pin:` and `out_pin:`."
                 },
-                "jsfx-lint.inlayHints.magicNumbers": {
+                "jsfx-plus.inlayHints.magicNumbers": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show the meaning of some numbers, such as `L. Click` for `mouse_cap & 1`."
                 },
-                "jsfx-lint.inlayHints.parameterNames": {
+                "jsfx-plus.inlayHints.parameterNames": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show the names of the parameters in calls."
                 },
-                "jsfx-lint.inlayHints.blockEnds": {
+                "jsfx-plus.inlayHints.blockEnds": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show the start of long blocks at their end, such as the name of the function."
                 },
-                "jsfx-lint.codeLens.references": {
+                "jsfx-plus.codeLens.references": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show the number of references above each function."
                 },
-                "jsfx-lint.hover.thisObjects": {
+                "jsfx-plus.hover.thisObjects": {
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Show which objects `this` refers to on hover."
                 },
-                "jsfx-lint.lints": {
+                "jsfx-plus.lints": {
                     "type": "object",
                     "default": {},
                     "markdownDescription": "Severity of each lint. The name of a lint is shown next to its message. `silent` disables it.",

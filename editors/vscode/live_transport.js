@@ -1,9 +1,9 @@
 const vscode = require("vscode");
 const { POLL_DELAY, describe, findDocument, isEnabled, shorten, withoutIcons } = require("./live");
 
-const PLAY_COMMAND = "jsfx-lint.play";
-const STOP_COMMAND = "jsfx-lint.stop";
-const TOGGLE_COMMAND = "jsfx-lint.togglePlay";
+const PLAY_COMMAND = "jsfx-plus.play";
+const STOP_COMMAND = "jsfx-plus.stop";
+const TOGGLE_COMMAND = "jsfx-plus.togglePlay";
 /** The state that is returned by an action may not be up to date */
 const CHECK_DELAY = 300;
 
@@ -63,7 +63,7 @@ class LiveTransport {
     try {
       live = await this.send({ action: "status", isBackground: true });
     } catch (error) {
-      console.error("jsfx-lint: could not get the state of the transport", error);
+      console.error("jsfx-plus: could not get the state of the transport", error);
     }
     if (request === this.lastRequest) {
       // The previous state is kept while an effect is busy
@@ -132,7 +132,7 @@ class LiveTransport {
 
 function createItem(id, name, command, priority) {
   const item = vscode.window.createStatusBarItem(
-    `jsfx-lint.${id}`,
+    `jsfx-plus.${id}`,
     // On the right of the one of `LiveStatus`
     vscode.StatusBarAlignment.Right,
     priority,
