@@ -361,6 +361,23 @@ pub struct Namespaces {
 }
 
 impl Namespaces {
+    /// Only knows the full name of `namespace`
+    pub fn only(namespace: Namespace, full_name: &str) -> Self {
+        let full_name = Some(full_name.to_string());
+        match namespace {
+            Namespace::Global => Self::default(),
+            Namespace::This => Self {
+                this: full_name,
+                params: Vec::new(),
+            },
+            Namespace::Param(index) => {
+                let mut params = vec![None; index];
+                params.push(full_name);
+                Self { this: None, params }
+            }
+        }
+    }
+
     /// `self` are the ones of the caller, or the default ones if they are not known. `params` are only set for the ones that
     /// are namespaces.
     pub fn enter(&self, call: &RelativeName, params: &[Option<RelativeName>]) -> Self {

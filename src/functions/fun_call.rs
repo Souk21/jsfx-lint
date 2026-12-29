@@ -94,6 +94,7 @@ impl FunCall {
             prefix,
             target,
             is_accessible,
+            has_uncertain_params: false,
             location: id.location.clone(),
             accessed_as: name.clone(),
             depth: parent_fun.map_or(Depth::TopLevel, |parent_fun| Depth::Nested {

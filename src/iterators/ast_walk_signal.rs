@@ -39,14 +39,21 @@ impl WalkSignal<'_> {
         }
     }
 
-    pub fn is_entering_fun_call(&self) -> Option<(&LocatedAst, &Option<Vec<LocatedAst>>, &Uuid)> {
+    /// Returns its name, its parameters, whether their number is uncertain, and its id
+    pub fn is_entering_fun_call(
+        &self,
+    ) -> Option<(&LocatedAst, &Option<Vec<LocatedAst>>, bool, &Uuid)> {
         match self {
             WalkSignal::Enter(LocatedAst {
-                ast: Ast::FunCall {
-                    name, params, uuid, ..
-                },
+                ast:
+                    Ast::FunCall {
+                        name,
+                        params,
+                        has_uncertain_params,
+                        uuid,
+                    },
                 ..
-            }) => Some((name, params, uuid)),
+            }) => Some((name, params, *has_uncertain_params, uuid)),
             _ => None,
         }
     }

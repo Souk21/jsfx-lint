@@ -117,6 +117,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 ),
                 ast: Ast::FunCall {
                     name: Box::new(one),
+                    has_uncertain_params: parser_param.uncertain_calls.contains(&$2?.span().start()),
                     params: None,
                     uuid: next_id(),
                 },
@@ -146,6 +147,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 ),
                 ast: Ast::FunCall {
                     name: Box::new(one),
+                    has_uncertain_params: parser_param.uncertain_calls.contains(&$2?.span().start()),
                     params: Some(vec![$3?]),
                     uuid: next_id(),
                 },
@@ -176,6 +178,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 ),
                 ast: Ast::FunCall {
                     name: Box::new(one),
+                    has_uncertain_params: parser_param.uncertain_calls.contains(&$2?.span().start()),
                     params: Some(vec![$3?, $5?]),
                     uuid: next_id(),
                 },
@@ -195,6 +198,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
             ),
             ast: Ast::FunCall {
                 name: Box::new(one),
+                has_uncertain_params: parser_param.uncertain_calls.contains(&$2?.span().start()),
                 params: Some(more_params),
                 uuid: next_id(),
             },

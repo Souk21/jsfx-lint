@@ -70,7 +70,9 @@ fn collect_section(
                 let unreachable = fun.finish_setup(body, context, &fun_calls);
                 section.unreachable.extend(unreachable);
                 section.fun_defs.push(Rc::new(fun));
-            } else if let Some((id, params, uuid)) = ast_sig.is_entering_fun_call() {
+            } else if let Some((id, params, has_uncertain_params, uuid)) =
+                ast_sig.is_entering_fun_call()
+            {
                 let parent_fun = current.as_ref().map(|(fun, _)| fun);
                 let Some(fun_call) = FunCall::new(
                     params,
@@ -83,7 +85,10 @@ fn collect_section(
                 ) else {
                     continue;
                 };
-                let fun_call = Rc::new(fun_call);
+                let fun_call = Rc::new(FunCall {
+                    has_uncertain_params,
+                    ..fun_call
+                });
                 section.fun_calls.push(fun_call.clone());
                 section
                     .uuid_to_fun_calls

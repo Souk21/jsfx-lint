@@ -12,8 +12,10 @@ use crate::{
 mod chunk;
 mod diagnosis;
 mod statements;
+mod strings;
 #[cfg(test)]
 mod syntax_error_tests;
+mod uncertain_calls;
 
 #[derive(Debug)]
 pub struct Section {

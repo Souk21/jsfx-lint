@@ -117,6 +117,8 @@ pub enum Ast {
     FunCall {
         name: Box<LocatedAst>,
         params: Option<Vec<LocatedAst>>,
+        /// The number of parameters may be wrong, because of a syntax error
+        has_uncertain_params: bool,
         uuid: Uuid,
     },
     MemoryAccess {

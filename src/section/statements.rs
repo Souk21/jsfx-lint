@@ -4,6 +4,7 @@
 //! The official implementation stops at the first bracket that is not closed. Here, the code is repaired, by guessing where
 //! the bracket should have been closed.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use lrlex::DefaultLexeme;
@@ -26,6 +27,8 @@ pub struct Statements {
     /// Bytes of the consecutive semicolons that don't end a statement
     pub extra_semicolons: Vec<Range<usize>>,
     pub errors: Vec<SyntaxError>,
+    /// Positions of the tokens next to which a bracket is missing, or was removed
+    pub repairs: HashSet<usize>,
 }
 
 /// Once this returns, the brackets of each statement are balanced
@@ -45,6 +48,7 @@ pub fn split(tokens: &[DefaultLexeme], params: &ParserParam) -> Statements {
         all.statements.extend(splitter.found.statements);
         all.extra_semicolons.extend(splitter.found.extra_semicolons);
         all.errors.extend(splitter.found.errors);
+        all.repairs.extend(splitter.found.repairs);
         // Always advances, as a function is only a boundary inside of a bracket
         start = end.max(start + 1);
     }
@@ -252,6 +256,8 @@ impl<'a> Splitter<'a> {
             });
             if token.tok_id() == T_RIGHT_PAREN && self.open_header() {
                 self.current.push(token);
+            } else if let Some(last) = self.current.last() {
+                self.found.repairs.insert(last.span().start());
             }
             return;
         };
@@ -379,6 +385,7 @@ impl<'a> Splitter<'a> {
             && let Some(open) = self.open.pop()
         {
             self.missing = self.missing.saturating_sub(1);
+            self.found.repairs.insert(open.token.span().start());
             let id = closing_id(&open);
             self.current.push(DefaultLexeme::new(id, position, 0));
             let (closing, opening) = match id {

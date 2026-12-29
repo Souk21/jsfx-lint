@@ -67,6 +67,8 @@ pub struct FunCall {
     pub namespaces: Vec<Option<RelativeName>>,
     /// `false` if the `global()` modifiers don't allow the call
     pub is_accessible: bool,
+    /// The number of parameters may be wrong, because of a syntax error
+    pub has_uncertain_params: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]

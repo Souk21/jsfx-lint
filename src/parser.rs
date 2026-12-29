@@ -2,6 +2,7 @@ use crate::location::{LineCol, Location};
 use crate::{file::File, line_table::LineTable, rcsubstring::RcSubString};
 use lrlex::DefaultLexeme;
 use lrpar::{Lexeme, Span};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// Errors that are found by the actions of `eel2.y`
@@ -28,6 +29,8 @@ pub struct ParserParam {
     pub source: RcSubString,
     /// Lines of `source`
     lines: LineTable,
+    /// Positions of the `(` of the calls that may not have the right number of parameters, because of a syntax error
+    pub uncertain_calls: HashSet<usize>,
 }
 
 impl ParserParam {
@@ -44,6 +47,7 @@ impl ParserParam {
             section_kind,
             source,
             lines,
+            uncertain_calls: HashSet::new(),
         }
     }
 

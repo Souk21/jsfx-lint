@@ -7,6 +7,10 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             if fun_call.fun.is_some() {
                 continue;
             }
+            // `loop` is only a function if it doesn't have 2 parameters
+            if fun_call.has_uncertain_params && fun_call.accessed_as.eq_ignore_ascii_case("loop") {
+                continue;
+            }
             issues.add(
                 IssueKind::UnknownFunction,
                 &fun_call.location,

@@ -14,6 +14,7 @@ use crate::parser::{ParseError, ParserParam, SyntaxError};
 use crate::section::Chunk;
 use crate::section::diagnosis::{repair, replace_invalid_tokens};
 use crate::section::statements::{Statement, Statements, split};
+use crate::section::{strings, uncertain_calls};
 
 /// The AST is analyzed recursively, so this protects against stack overflows (which abort the entire process).
 /// Low enough for a 2 MiB stack (the default for spawned threads) in debug builds.
@@ -122,32 +123,38 @@ impl Reporter<'_> {
 
 impl Chunk {
     pub fn parse(&mut self, section_kind: &'static str, issues: &mut IssueTracker) {
-        let params = ParserParam::new(
+        let mut params = ParserParam::new(
             self.file.clone(),
             self.line_pos,
             section_kind,
             self.source.clone(),
         );
-        let tokens = lexer::lex(&self.source);
-        let mut reporter = Reporter {
-            params: &params,
-            issues,
-            semicolons: tokens
-                .iter()
-                .filter(|token| token.tok_id() == lexer::T_SEMICOLON)
-                .map(|token| token.span().start())
-                .collect(),
-            reported: HashSet::new(),
-        };
-        let (tokens, errors) = replace_invalid_tokens(tokens, &params);
-        errors.into_iter().for_each(|error| reporter.report(error));
+        let tokens = strings::lex(&self.source);
+        let semicolons = tokens
+            .iter()
+            .filter(|token| token.tok_id() == lexer::T_SEMICOLON)
+            .map(|token| token.span().start())
+            .collect();
+        let mut repairs = HashSet::new();
+        let (tokens, token_errors) = replace_invalid_tokens(tokens, &params, &mut repairs);
         let Statements {
             statements,
             extra_semicolons,
             errors,
+            repairs: bracket_repairs,
         } = split(&tokens, &params);
-        errors.into_iter().for_each(|error| reporter.report(error));
+        repairs.extend(bracket_repairs);
+        params.uncertain_calls = uncertain_calls::find(&statements, &repairs);
 
+        let mut reporter = Reporter {
+            params: &params,
+            issues,
+            semicolons,
+            reported: HashSet::new(),
+        };
+        for error in token_errors.into_iter().chain(errors) {
+            reporter.report(error);
+        }
         let mut parsed = parse_with_repairs(statements, &mut reporter);
         parsed.retain(|statement| {
             let Some(too_deep) = find_too_deep(statement) else {

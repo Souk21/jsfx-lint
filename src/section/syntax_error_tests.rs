@@ -203,6 +203,88 @@ fn brackets() {
     ]);
 }
 
+#[test]
+fn unclosed_strings() {
+    let string = |position: &str| format!("{position} This string is never closed");
+    let functions = "function foo(a) ( a );\nfunction bar(a) ( a );\n";
+    let mut failures = Vec::new();
+    // The code, and the position of the string
+    for (code, position) in [
+        ("foo(\"a);", "3:5"),
+        ("foo(\"a (b));\nbar(1);", "3:5"),
+        ("foo(\"a); bar(1);\nbar(2);", "3:5"),
+        ("foo(\"a); // say \"hi\"\nbar(\"b\");", "3:5"),
+        ("foo(\"a); // it's a comment\nbar(\"b\");", "3:5"),
+        ("foo(\"a); bar(\"b\");", "3:5"),
+        ("foo(\"a); bar(\"b\");\nfoo(\"c\"); bar(\"d e\");", "3:5"),
+        ("foo(\"b\"); bar(\"a);\nfoo(\"c\");", "3:15"),
+        ("foo(\"a) + bar(\"b\");\nfoo(\"c\");", "3:5"),
+        ("foo('a); bar('b');\nfoo('c');", "3:5"),
+        ("x = \"a;\ny = \"b\";\nfoo(x); bar(y);", "3:5"),
+        ("x = \"a;\ny = \"\";\nfoo(x); bar(y);", "3:5"),
+        ("foo(\"a);\nbar(\"%d\");\nfoo(\"\");\nbar(\"b\");", "3:5"),
+        ("x = 1 ? \"a : \"b\";\nfoo(x);", "3:9"),
+        ("x = \"c\";\nx == \"a ? (\n  foo(\"b\");\n);", "4:6"),
+        // The other string really has several lines
+        ("foo(\"a\nb\"); bar(\"c);\nfoo(\"d\");", "4:10"),
+        ("foo(\"a\nb\");\nbar(\"c);\nfoo(\"d\");", "5:5"),
+        // The opening quote is the one that is missing
+        ("foo(\"\"); bar(\"\"); foo(\");\nbar(\"b\");", "3:23"),
+    ] {
+        let code = format!("{functions}{code}");
+        let found = errors(&code);
+        if found != [string(position)] {
+            failures.push(format!(
+                "{code}\n  expected: {position}\n  found: {found:#?}"
+            ));
+        }
+    }
+    let code = format!("{functions}foo(\"a);\nbar(\"b);\nfoo(\"c);");
+    let found = errors(&code);
+    if found != ["3:5", "4:5", "5:5"].map(string) {
+        failures.push(format!("{code}\n  found: {found:#?}"));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    // Strings with several lines
+    check(&[
+        ("x = \"a\nb\"; y = \"(\nz = \"; x; y;", &[]),
+        ("x = \"a;\n(\"; y = \"b\" \"c\"; x; y;", &[]),
+        (
+            "x = \"a\nb\" 1;\ny = \"c\";",
+            &["1:5 Missing \";\" after \"a..."],
+        ),
+    ]);
+}
+
+/// The number of parameters depends on where the bracket or the string is closed
+#[test]
+fn uncertain_param_count() {
+    let paren = |position: &str| format!("{position} Missing \")\": this \"(\" is never closed");
+    check(&[
+        ("max(abs(a, b);", &[&paren("1:4")]),
+        ("max(1, max(abs(a, b);", &[&paren("1:11")]),
+        ("x = (max(1, 2, 3);", &[&paren("1:5")]),
+        ("x = max(abs((a), b);", &[&paren("1:8")]),
+        ("loop(sin(1, x += 1;);", &[&paren("1:5")]),
+        ("max(a), b);", &["1:10 This \")\" doesn't close any \"(\""]),
+        (
+            "max(a[1, 2);",
+            &["1:6 Missing \"]\": this \"[\" is never closed"],
+        ),
+        ("max(\"a, 1);", &["1:5 This string is never closed"]),
+        // Other calls
+        (
+            "function f() (\n  max(1);\n  max(abs(a, b);\n  max(2);\n);\nmax(3);\nf();",
+            &[
+                "2:3 Not enough params for max (expected 2 got 1)",
+                &paren("3:6"),
+                "4:3 Not enough params for max (expected 2 got 1)",
+                "6:1 Not enough params for max (expected 2 got 1)",
+            ],
+        ),
+    ]);
+}
+
 /// Each statement has its own errors, and they don't cause other ones
 #[test]
 fn several_statements() {
@@ -250,6 +332,10 @@ fn many_errors() {
         "é { ) ",
         "( [ ",
         "f(1) 2 ",
+        "f(\"a); ",
+        "f(\"a); g(\"b\");\n",
+        "f(\"a);\n",
+        "\"' ",
     ] {
         assert!(!errors(&code.repeat(1_000)).is_empty());
     }

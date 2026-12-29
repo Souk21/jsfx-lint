@@ -19,33 +19,6 @@ const fn is_space(byte: u8) -> bool {
     byte.is_ascii_whitespace() || byte == b'\x0b'
 }
 
-/// Never fails: what can't be a token is `T_UNMATCHED`, which the grammar never accepts
-pub fn lex(source: &str) -> Vec<DefaultLexeme> {
-    let mut lexer = Lexer {
-        source,
-        position: 0,
-    };
-    let mut tokens = Vec::new();
-    let mut number_end = None;
-    while let Some(first) = lexer.next_token_start() {
-        let start = lexer.position;
-        // What follows a number without a space can't be another token, e.g. `abc` in `1abc`
-        let (id, len) = if number_end == Some(start) && is_word_byte(first) {
-            (T_UNMATCHED, lexer.count(0, is_word_byte))
-        } else {
-            lexer.token(first)
-        };
-        // Never 0, so that this always ends
-        let len = len.max(1);
-        tokens.push(DefaultLexeme::new(id, start, len));
-        lexer.position += len;
-        if matches!(id, T_NUMBER | T_HEX | T_MASK) {
-            number_end = Some(lexer.position);
-        }
-    }
-    tokens
-}
-
 /// Input of the parser
 pub fn to_lexer(
     source: &str,
@@ -55,19 +28,53 @@ pub fn to_lexer(
     LRNonStreamingLexer::new(source, tokens.map(Ok).collect(), Vec::new())
 }
 
-struct Lexer<'a> {
+/// Never fails: what can't be a token is `T_UNMATCHED`, which the grammar never accepts
+#[derive(Clone, Copy)]
+pub struct Lexer<'a> {
     source: &'a str,
     position: usize,
+    /// End of the last number
+    number_end: Option<usize>,
 }
 
-impl Lexer<'_> {
+impl Iterator for Lexer<'_> {
+    type Item = DefaultLexeme;
+
+    fn next(&mut self) -> Option<DefaultLexeme> {
+        let first = self.next_token_start()?;
+        let start = self.position;
+        // What follows a number without a space can't be another token, e.g. `abc` in `1abc`
+        let (id, len) = if self.number_end == Some(start) && is_word_byte(first) {
+            (T_UNMATCHED, self.count_bytes(0, is_word_byte))
+        } else {
+            self.token(first)
+        };
+        // Never 0, so that this always ends
+        let len = len.max(1);
+        self.position += len;
+        if matches!(id, T_NUMBER | T_HEX | T_MASK) {
+            self.number_end = Some(self.position);
+        }
+        Some(DefaultLexeme::new(id, start, len))
+    }
+}
+
+impl<'a> Lexer<'a> {
+    pub const fn new(source: &'a str, position: usize) -> Self {
+        Self {
+            source,
+            position,
+            number_end: None,
+        }
+    }
+
     /// `offset` is relative to the current position
     fn byte(&self, offset: usize) -> Option<u8> {
         self.source.as_bytes().get(self.position + offset).copied()
     }
 
     /// Number of consecutive bytes that match, from `offset`
-    fn count(&self, offset: usize, matches: impl Fn(u8) -> bool) -> usize {
+    fn count_bytes(&self, offset: usize, matches: impl Fn(u8) -> bool) -> usize {
         let rest = self.source.as_bytes().get(self.position + offset..);
         rest.unwrap_or_default()
             .iter()
@@ -82,7 +89,7 @@ impl Lexer<'_> {
             if is_space(byte) {
                 self.position += 1;
             } else if byte == b'/' && self.byte(1) == Some(b'/') {
-                self.position += self.count(0, |byte| byte != b'\r' && byte != b'\n');
+                self.position += self.count_bytes(0, |byte| byte != b'\r' && byte != b'\n');
             } else if byte == b'/' && self.byte(1) == Some(b'*') {
                 let content = self.position + 2;
                 let end = self
@@ -101,12 +108,12 @@ impl Lexer<'_> {
     /// Id and length of the token at the current position
     fn token(&self, first: u8) -> (u32, usize) {
         match first {
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => (T_IDENTIFIER, self.count(0, is_word_byte)),
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => (T_IDENTIFIER, self.count_bytes(0, is_word_byte)),
             b'0'..=b'9' => self.number(),
             b'.' if self.byte(1).is_some_and(|byte| byte.is_ascii_digit()) => self.number(),
-            b'.' => (T_UNMATCHED, self.count(0, is_word_byte)),
+            b'.' => (T_UNMATCHED, self.count_bytes(0, is_word_byte)),
             b'$' => self.dollar(),
-            b'#' => (T_STRING_IDENTIFIER, 1 + self.count(1, is_word_byte)),
+            b'#' => (T_STRING_IDENTIFIER, 1 + self.count_bytes(1, is_word_byte)),
             b'"' => self.string(first, T_STRING_LITERAL),
             b'\'' => self.string(first, T_CHAR_LITERAL),
             _ => self.operator(first),
@@ -119,9 +126,9 @@ impl Lexer<'_> {
         {
             return self.hex();
         }
-        let integer = self.count(0, |byte| byte.is_ascii_digit());
+        let integer = self.count_bytes(0, |byte| byte.is_ascii_digit());
         let len = if self.byte(integer) == Some(b'.') {
-            integer + 1 + self.count(integer + 1, |byte| byte.is_ascii_digit())
+            integer + 1 + self.count_bytes(integer + 1, |byte| byte.is_ascii_digit())
         } else {
             integer
         };
@@ -130,8 +137,8 @@ impl Lexer<'_> {
 
     /// `0xFF` or `$xFF`
     fn hex(&self) -> (u32, usize) {
-        match self.count(2, |byte| byte.is_ascii_hexdigit()) {
-            0 => (T_UNMATCHED, 1 + self.count(1, is_word_byte)),
+        match self.count_bytes(2, |byte| byte.is_ascii_hexdigit()) {
+            0 => (T_UNMATCHED, 1 + self.count_bytes(1, is_word_byte)),
             digits => (T_HEX, 2 + digits),
         }
     }
@@ -145,13 +152,13 @@ impl Lexer<'_> {
             return (T_CHAR, 4);
         }
         match self.byte(1) {
-            Some(b'~') => match self.count(2, |byte| byte.is_ascii_digit()) {
-                0 => (T_UNMATCHED, 2 + self.count(2, is_word_byte)),
+            Some(b'~') => match self.count_bytes(2, |byte| byte.is_ascii_digit()) {
+                0 => (T_UNMATCHED, 2 + self.count_bytes(2, is_word_byte)),
                 digits => (T_MASK, 2 + digits),
             },
             Some(b'x' | b'X') => self.hex(),
             _ => {
-                let len = 1 + self.count(1, is_word_byte);
+                let len = 1 + self.count_bytes(1, is_word_byte);
                 let word = self.source.get(self.position + 1..self.position + len);
                 let is_constant = word.is_some_and(|word| {
                     ["e", "pi", "phi"]
@@ -163,7 +170,7 @@ impl Lexer<'_> {
         }
     }
 
-    /// A string that is not closed is an error. It ends with its line, so that the rest of the code is still parsed.
+    /// A string that is not closed ends with its line. `section/strings.rs` guesses where it should have been closed.
     fn string(&self, quote: u8, id: u32) -> (u32, usize) {
         let mut len = 1;
         loop {
@@ -171,7 +178,7 @@ impl Lexer<'_> {
                 None => {
                     return (
                         T_UNMATCHED,
-                        self.count(0, |byte| byte != b'\r' && byte != b'\n'),
+                        self.count_bytes(0, |byte| byte != b'\r' && byte != b'\n'),
                     );
                 }
                 Some(b'\\') => len += 2,
@@ -256,8 +263,7 @@ mod tests {
 
     /// The valid tokens are `name:text`, and the other ones are `!text`
     fn tokens(source: &str) -> Vec<String> {
-        lex(source)
-            .iter()
+        Lexer::new(source, 0)
             .map(|lexeme| {
                 let text = &source[lexeme.span().start()..lexeme.span().end()];
                 let name = grammar::token_epp(cfgrammar::TIdx(lexeme.tok_id())).unwrap();

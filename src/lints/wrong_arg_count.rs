@@ -7,6 +7,9 @@ use std::rc::Rc;
 pub fn lint(program: &Program, issues: &mut IssueTracker) {
     for section in program.sections.values() {
         for fun_call in &section.fun_calls {
+            if fun_call.has_uncertain_params {
+                continue;
+            }
             let Some(fun) = &fun_call.fun else {
                 // Unknown function
                 continue;

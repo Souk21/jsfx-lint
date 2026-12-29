@@ -1,5 +1,6 @@
 //! Explains the syntax errors, and repairs the code so that the rest of it can still be analyzed
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use cfgrammar::TIdx;
@@ -14,10 +15,11 @@ use crate::section::statements::{Statement, body_start, group_end, tag_function}
 /// Longer tokens are truncated in the messages
 const MAX_TOKEN_LEN: usize = 30;
 
-/// Replaces the tokens that are never valid
+/// Replaces the tokens that are never valid. `repairs` gets the positions of the strings that are not closed.
 pub fn replace_invalid_tokens(
     tokens: Vec<DefaultLexeme>,
     params: &ParserParam,
+    repairs: &mut HashSet<usize>,
 ) -> (Vec<DefaultLexeme>, Vec<SyntaxError>) {
     if tokens.iter().all(|token| token.tok_id() != T_UNMATCHED) {
         return (tokens, Vec::new());
@@ -36,8 +38,14 @@ pub fn replace_invalid_tokens(
             matches!(last.tok_id(), T_NUMBER | T_HEX | T_MASK) && last.span().end() == span.start()
         });
         let message = match source.as_bytes().first() {
-            Some(b'"' | b'\'') => {
-                push_unclosed_string(token, source, &mut valid);
+            Some(quote @ (b'"' | b'\'')) => {
+                let id = if *quote == b'"' {
+                    T_STRING_LITERAL
+                } else {
+                    T_CHAR_LITERAL
+                };
+                valid.push(DefaultLexeme::new(id, span.start(), span.len()));
+                repairs.insert(span.start());
                 "This string is never closed".to_string()
             }
             Some(b'{') => {
@@ -61,28 +69,6 @@ pub fn replace_invalid_tokens(
         });
     }
     (valid, errors)
-}
-
-/// The string ends with its line, so it most likely contains the end of the statement, e.g. `");` in `foo("bar);`
-fn push_unclosed_string(token: DefaultLexeme, text: &str, valid: &mut Vec<DefaultLexeme>) {
-    let id = if text.starts_with('"') {
-        T_STRING_LITERAL
-    } else {
-        T_CHAR_LITERAL
-    };
-    let start = token.span().start();
-    let is_end = |c: char| matches!(c, ')' | ']' | ';') || c.is_ascii_whitespace();
-    let string = text.trim_end_matches(is_end);
-    valid.push(DefaultLexeme::new(id, start, string.len()));
-    for (idx, byte) in text.bytes().enumerate().skip(string.len()) {
-        let id = match byte {
-            b')' => T_RIGHT_PAREN,
-            b']' => T_RIGHT_BRACKET,
-            b';' => T_SEMICOLON,
-            _ => continue,
-        };
-        valid.push(DefaultLexeme::new(id, start + idx, 1));
-    }
 }
 
 enum Repair {
@@ -406,10 +392,10 @@ const fn is_literal_or_name(id: u32) -> bool {
     )
 }
 
-const fn starts_value(id: u32) -> bool {
+pub const fn starts_value(id: u32) -> bool {
     is_literal_or_name(id) || matches!(id, T_LEFT_PAREN | T_EXCLAMATION)
 }
 
-const fn ends_value(id: u32) -> bool {
+pub const fn ends_value(id: u32) -> bool {
     is_literal_or_name(id) || matches!(id, T_RIGHT_PAREN | T_RIGHT_BRACKET)
 }
