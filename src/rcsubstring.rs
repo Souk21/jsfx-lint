@@ -193,7 +193,7 @@ impl RcSubString {
 
     /// If the identifier starts with `prefix` and a dot, return the suffix with the dot.
     /// Example:
-    /// ```
+    /// ```text
     ///  "this" => ""
     ///  "this.a" => ".a"
     ///  "ref.hello" = ".hello"

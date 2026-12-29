@@ -61,7 +61,7 @@ pub struct FunCall {
     pub accessed_as: RcSubString,
     pub depth: Depth,
     /// In this situation:
-    /// ```
+    /// ```text
     /// function bar() (
     ///     this.inner = 1;
     /// );
@@ -73,7 +73,7 @@ pub struct FunCall {
     /// but is accessible because a global arg has the same name as the prefix + the function name
     pub name_matches_global_arg: bool,
     /// In this situation:
-    /// ```
+    /// ```text
     /// function bar() (
     ///     this.inner = 1;
     /// );
@@ -87,7 +87,7 @@ pub struct FunCall {
     /// So here, `object.inner` is set.
     /// Note: this can't be shadowed by other modifiers.
     /// Note that this does not work with function call prefix:
-    /// ```
+    /// ```text
     /// function bar() (
     ///     this.inner = 1;
     /// );

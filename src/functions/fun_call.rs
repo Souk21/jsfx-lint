@@ -15,7 +15,7 @@ impl FunCall {
     /// `this` reads (and writes) are instance reads but without suffix.
     /// Otherwise, returns `Option<(prefix, var_name)>`
     /// Example:
-    /// ```
+    /// ```text
     ///   function foo() ( this.bar = 1; this = 1; );
     ///   baz.foo() // writes to baz.bar and baz
     ///   foo() // writes to foo.bar and foo
@@ -28,7 +28,7 @@ impl FunCall {
 
     /// Returns the prefix of the function call, if it exists, else the function name.
     /// Example:
-    /// ```
+    /// ```text
     /// bar.foo() // prefix: bar
     /// this.foo() // prefix: this
     /// foo() // prefix: foo

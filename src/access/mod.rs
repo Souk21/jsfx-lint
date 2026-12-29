@@ -73,7 +73,7 @@ pub enum Kind {
 
 /// Origin of the access.
 /// Example:
-/// ```
+/// ```text
 /// function foo() (
 ///     // Access `this.in` (uuid: A)
 ///     this.in = 10;
@@ -100,7 +100,7 @@ pub struct OriginDetails {
     /// in some cases the global scope is replaced by a named variable.
     /// This is the name of the variable that replaces the global scope.
     /// Example:
-    /// ```
+    /// ```text
     /// @init
     /// function nested() (
     ///   this.X = 1234;
