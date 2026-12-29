@@ -1,18 +1,19 @@
 //! Shows the value of the variables that never change where they are read, the index of the sliders, and the names of the
-//! channels
+//! channels. Also finds the colors that depend on these values.
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use lsp_types::{InlayHint, InlayHintLabel, InlayHintTooltip, Position};
+use lsp_types::{ColorInformation, InlayHint, InlayHintLabel, InlayHintTooltip, Position};
 
-use super::to_lsp_range;
+use super::{colors, to_lsp_range};
 use crate::IssueKind;
 use crate::access::var_kind::VarKind;
 use crate::access::{Info, Origin};
 use crate::constants::{self, Constant};
 use crate::file::File;
 use crate::issue::IssueTracker;
+use crate::location::LocationId;
 use crate::meta::Meta;
 use crate::program::Program;
 use crate::value::Value;
@@ -31,9 +32,18 @@ pub struct Hints {
     pub hints: Vec<InlayHint>,
     /// For hover
     pub values: ConstantValues,
+    /// Colors of the calls that only depend on constants and literals
+    pub colors: Vec<ColorInformation>,
 }
 
 impl Hints {
+    /// Whether the editor would show the same hints. Ignores the values and the colors.
+    pub fn has_same_hints(&self, other: &Self) -> bool {
+        // They don't implement `PartialEq`
+        let to_json = |hints: &Self| serde_json::to_value(&hints.hints).ok();
+        to_json(self) == to_json(other)
+    }
+
     /// Removes the hints that are not in `other`, which is about the same text
     pub fn retain_common(&mut self, other: &Self) {
         let label = |hint: &InlayHint| match &hint.label {
@@ -49,6 +59,7 @@ impl Hints {
             .retain(|hint| others.get(&hint.position) == Some(&label(hint)));
         self.values
             .retain(|position, value| other.values.get(position) == Some(value));
+        self.colors.retain(|color| other.colors.contains(color));
     }
 }
 
@@ -71,14 +82,22 @@ pub fn inlay_hints(program: &Program, issues: &IssueTracker, files: &[Rc<File>])
         .map(|file| (Rc::as_ptr(file), FileHints::default()))
         .collect();
     add_name_hints(program, &mut found);
-    add_constant_hints(program, issues, &mut found);
+    let numbers = add_constant_hints(program, issues, &mut found);
+    // The parser guesses what is missing, so the parameters may not be the ones that are written
+    let colors = if issues.has(&IssueKind::ParseError) {
+        vec![Vec::new(); files.len()]
+    } else {
+        colors::find_computed(program, files, &numbers)
+    };
     files
         .iter()
-        .map(|file| {
+        .zip(colors)
+        .map(|(file, colors)| {
             let FileHints { hints, values } = found.remove(&Rc::as_ptr(file)).unwrap_or_default();
             Hints {
                 hints: hints.into_values().collect(),
                 values,
+                colors,
             }
         })
         .collect()
@@ -209,8 +228,13 @@ fn short_pin_name(name: &str, directions: [&str; 2]) -> String {
     }
 }
 
-/// Shows the value of the constants where they are read
-fn add_constant_hints(program: &Program, issues: &IssueTracker, found: &mut HintsByFile) {
+/// Shows the value of the constants where they are read. Returns the ones that are numbers, by the location of the read.
+fn add_constant_hints(
+    program: &Program,
+    issues: &IssueTracker,
+    found: &mut HintsByFile,
+) -> HashMap<LocationId, f64> {
+    let mut numbers = HashMap::new();
     // The code that is missing could write to any variable
     let is_incomplete = [
         IssueKind::ParseError,
@@ -225,9 +249,13 @@ fn add_constant_hints(program: &Program, issues: &IssueTracker, found: &mut Hint
         |meta| matches!(meta, Meta::Import { location, .. } if location.file.full_path.is_none()),
     );
     if is_incomplete || has_ignored_imports {
-        return;
+        return numbers;
     }
     for Constant { value, reads } in constants::find(program) {
+        let number = match value {
+            Value::Number(number) => Some(number),
+            _ => None,
+        };
         let (exact, (label, tooltip)) = match value {
             Value::Number(value) => (exact_number(value), number_label(value)),
             Value::String(text) => (format!("\"{}\"", to_one_line(&text)), string_label(&text)),
@@ -239,9 +267,13 @@ fn add_constant_hints(program: &Program, issues: &IssueTracker, found: &mut Hint
                 let hint = to_hint(position, label.clone(), tooltip.clone());
                 file.hints.insert(position, hint);
                 file.values.insert(position, exact.clone());
+                if let Some(number) = number {
+                    numbers.insert(read.info.location.id(), number);
+                }
             }
         }
     }
+    numbers
 }
 
 /// Returns the hints of the file that contains the access, if its location is the name of the variable. Otherwise, it can be

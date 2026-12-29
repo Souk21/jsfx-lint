@@ -1,4 +1,3 @@
-use crate::issue_kind_to_string;
 use crate::rcsubstring::floor_char_boundary;
 use crate::{IssueKind, Severity, get_default_config, location::Location};
 use colored::{ColoredString, Colorize};
@@ -123,7 +122,7 @@ pub fn write_report(issues: &[Issue], writer: &mut impl Write) -> std::io::Resul
         };
 
         let printable = location.to_printable();
-        let label = format!("{severity_str}[{}]", issue_kind_to_string(kind));
+        let label = format!("{severity_str}[{}]", kind.name());
         write!(writer, "{}: ", color_fn(&label).bold())?;
         writeln!(writer, "{}", text.bold())?;
         let line_idx = if printable.in_preprocessor {

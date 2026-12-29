@@ -172,7 +172,8 @@ fn unreadable_import() {
             "import bad.jsfx-inc\n@init\nfunction fb() (1;);\n",
         ),
     ]);
-    std::fs::write(dir.0.join("bad.jsfx-inc"), b"@init\n// \xff\n").unwrap();
+    // Exists, but can't be read as a file
+    std::fs::create_dir(dir.0.join("bad.jsfx-inc")).unwrap();
     let (issues, init_files) = dir.lint("a.jsfx");
     // The rest is still linted
     assert_eq!(init_files, ["b.jsfx-inc", "a.jsfx"]);
@@ -257,4 +258,82 @@ fn tabs_are_kept() {
     let path = dir.0.join("a.jsfx").to_string_lossy().to_string();
     let file = File::from_filesystem(path, "a.jsfx".into(), true).unwrap();
     assert_eq!(file.raw, source);
+}
+
+#[test]
+fn not_utf8() {
+    let dir = TempDir::new(&[("a.jsfx", "")]);
+    // In Latin-1
+    let source = b"desc:\xe9\nimport b.jsfx-inc\n@init\n/* \xe9 */ foo();\nbar();\n";
+    std::fs::write(dir.0.join("a.jsfx"), source).unwrap();
+    let import = b"@init\n// \xb0\nfunction foo() (1;);\n<? printf(\"/*%c*/ x = 1;\", 200); ?>\n";
+    std::fs::write(dir.0.join("b.jsfx-inc"), import).unwrap();
+    let mut issues = IssueTracker::new();
+    let program = dir.program("a.jsfx", &mut issues);
+    program.run_lints(&mut issues);
+    assert!(!issues.has(&IssueKind::ImportUnreadable));
+    // Only `bar`
+    assert_eq!(issues.count(&IssueKind::UnknownFunction), 1);
+    // The output of the preprocessor is not dropped
+    assert!(program.files[1].processed.contains("x = 1;"));
+}
+
+#[test]
+fn search_order() {
+    let dir = TempDir::new(&[
+        ("fx/a.jsfx", ""),
+        ("fx/near.inc", ""),
+        ("fx/lib/near.inc", ""),
+        ("fx/lib/below.inc", ""),
+        ("Effects/near.inc", ""),
+        ("Effects/x/lib/deep.inc", ""),
+        ("Effects/lib/Exact.inc", ""),
+        ("Effects/.hidden/dot.inc", ""),
+        ("Effects/.dot.inc", ""),
+        ("Effects/name.inc/file.inc", ""),
+    ]);
+    let fx = dir.0.join("fx/a.jsfx").to_string_lossy().to_string();
+    let effects = dir.0.join("Effects");
+    let search = |import: &str| -> Option<String> {
+        let path = File::search_import(&fx, import, Some(&effects))?;
+        let path = path.strip_prefix(&dir.0).unwrap();
+        Some(path.to_string_lossy().replace('\\', "/"))
+    };
+    let found = |path: &str| Some(path.to_string());
+    // Next to the file, without the first directories if needed
+    assert_eq!(search("lib/near.inc"), found("fx/lib/near.inc"));
+    assert_eq!(search("other/lib/near.inc"), found("fx/lib/near.inc"));
+    assert_eq!(search("other\\near.inc"), found("fx/near.inc"));
+    assert_eq!(search("/near.inc"), found("fx/near.inc"));
+    // The other directories next to the file are not searched
+    assert_eq!(search("below.inc"), None);
+    // From the Effects directory
+    assert_eq!(search("lib/Exact.inc"), found("Effects/lib/Exact.inc"));
+    // Anywhere in the Effects directory, ignoring the case and the directories
+    assert_eq!(search("DEEP.inc"), found("Effects/x/lib/deep.inc"));
+    assert_eq!(search("../y/deep.inc"), found("Effects/x/lib/deep.inc"));
+    // Hidden files and directories are ignored
+    assert_eq!(search("dot.inc"), None);
+    assert_eq!(search(".dot.inc"), found("Effects/.dot.inc"));
+    assert_eq!(search("y/.dot.inc"), None);
+    // Not a file
+    assert_eq!(search("name.inc"), None);
+    assert_eq!(search("/"), found("fx"));
+    assert_eq!(File::search_import(&fx, "deep.inc", None), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_in_effects_are_followed() {
+    let dir = TempDir::new(&[("repo/linked.inc", ""), ("Effects/a.jsfx", "")]);
+    let effects = dir.0.join("Effects");
+    std::os::unix::fs::symlink(dir.0.join("repo"), effects.join("link")).unwrap();
+    // Must not be followed forever
+    std::os::unix::fs::symlink(&effects, effects.join("loop")).unwrap();
+    let search = |name: &str| {
+        let fx = effects.join("a.jsfx").to_string_lossy().to_string();
+        File::search_import(&fx, name, Some(&effects))
+    };
+    assert_eq!(search("linked.inc"), Some(effects.join("link/linked.inc")));
+    assert_eq!(search("missing.inc"), None);
 }

@@ -32,12 +32,6 @@ fn get_variables_by_origin(program: &Program) -> HashMap<Uuid, Vec<&Variable>> {
 
 pub fn lint(program: &Program, issues: &mut IssueTracker) {
     let variables_by_origin = get_variables_by_origin(program);
-    let uses_slider_variable = program.scope.variables.values().any(|variable| {
-        matches!(
-            is_bound_to_slider(&program.metas, variable.name.as_str()),
-            MaybeBoundToSlider::Some(_)
-        )
-    });
     let mut already_checked = HashSet::new();
     let mut already_warned_variable = HashSet::new();
     for section in program.sections.values() {
@@ -45,7 +39,6 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
             check_fun_def(
                 program,
                 &variables_by_origin,
-                uses_slider_variable,
                 fun_def,
                 &mut already_checked,
                 &mut already_warned_variable,
@@ -58,7 +51,6 @@ pub fn lint(program: &Program, issues: &mut IssueTracker) {
 fn check_fun_def(
     program: &Program,
     variables_by_origin: &HashMap<Uuid, Vec<&Variable>>,
-    uses_slider_variable: bool,
     fun_def: &Rc<Fun>,
     already_checked: &mut HashSet<Uuid>,
     already_warned_variable: &mut HashSet<Uuid>,
@@ -93,6 +85,7 @@ fn check_fun_def(
             access::Kind::PassedByRef => continue,
         };
 
+        // Only the first one of each variable, as they are listed by name
         let mut global_access_referring_to_origin = Vec::new();
         for global_var in variables_by_origin
             .get(fun_access_origin)
@@ -103,24 +96,23 @@ fn check_fun_def(
                 // Already warned about this variable
                 continue 'outer;
             }
-
-            for global_access in &global_var.accesses {
-                if global_access.origin.get_uuid() != Some(fun_access_origin) {
-                    // This access is not referring to the origin of the fun access
-                    continue;
-                }
-                global_access_referring_to_origin.push(global_access);
-                // FIXME: should only check if the accessed variable is bound to a slider (see PLAN.md)
-                if uses_slider_variable {
-                    continue 'outer;
-                }
-                // `global_var` is the variable named `accessed_as`
-                if !is_read_access && global_var.is_read()
-                    || is_read_access && global_var.is_written()
-                {
-                    continue 'outer;
-                }
+            if matches!(
+                is_bound_to_slider(&program.metas, global_var.name.as_str()),
+                MaybeBoundToSlider::Some(_)
+            ) {
+                // Also read and written by REAPER
+                continue 'outer;
             }
+
+            if !is_read_access && global_var.is_read() || is_read_access && global_var.is_written()
+            {
+                continue 'outer;
+            }
+            let access = global_var
+                .accesses
+                .iter()
+                .find(|access| access.origin.get_uuid() == Some(fun_access_origin));
+            global_access_referring_to_origin.extend(access);
         }
         report(
             fun_def,
@@ -393,6 +385,33 @@ mod tests {
         assert_eq!(issues.count(&IssueKind::ObjectAccessUnused), 1);
     }
     #[test]
+    fn each_variable_is_listed_once() {
+        let source = indoc! {"
+            @init
+            function foo() (
+                this.bar = 1;
+                0;
+            );
+            object1.foo();
+            object1.foo();
+            object2.foo();
+        "};
+        let (_, issues) = File::lint_with_default_config(source);
+        let issues = issues.into_issues();
+        let issue = issues
+            .iter()
+            .find(|issue| issue.kind == IssueKind::ObjectAccessUnused)
+            .unwrap();
+        assert!(
+            issue
+                .text
+                .starts_with("variables `object1.bar` and `object2.bar` are never read"),
+            "{}",
+            issue.text
+        );
+    }
+
+    #[test]
     fn used_by_slider() {
         let source = indoc! {"
             slider1:foo=0<0,1,1>Foo
@@ -404,5 +423,36 @@ mod tests {
         "};
         let (_, issues) = File::lint_with_default_config(source);
         assert!(!issues.has(&IssueKind::ObjectAccessUnused));
+    }
+
+    #[test]
+    fn slider_n_passed_by_ref() {
+        let source = indoc! {"
+            slider1:0<0,1,1>Foo
+            @init
+            function set(ref*) (
+                ref = 1;
+                0;
+            );
+            set(slider1);
+        "};
+        let (_, issues) = File::lint_with_default_config(source);
+        assert!(!issues.has(&IssueKind::ObjectAccessUnused));
+    }
+
+    #[test]
+    fn other_variable_used_by_slider() {
+        let source = indoc! {"
+            slider1:foo=0<0,1,1>Foo
+            @init
+            function bar() (
+                this.baz = 1;
+                0;
+            );
+            object.bar();
+            _ = foo;
+        "};
+        let (_, issues) = File::lint_with_default_config(source);
+        assert_eq!(issues.count(&IssueKind::ObjectAccessUnused), 1);
     }
 }

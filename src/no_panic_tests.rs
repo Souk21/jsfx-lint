@@ -9,8 +9,8 @@ use crate::issue::write_report;
 use crate::lsp::completion::Completer;
 use crate::lsp::program_symbols::Linked;
 use crate::lsp::symbol::{Builtins, Document};
-use crate::lsp::{definition, hover, inlay_hints, outline, references, semantic_tokens};
-use lsp_types::Position;
+use crate::lsp::{colors, definition, hover, inlay_hints, outline, references, semantic_tokens};
+use lsp_types::{Color, Position, Range};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const CORPUS: [&str; 4] = [
     "desc:Test é\nslider1:foo=1.5<0,10,1{a,b,c}>Bar\nslider2:/path:default:desc\nslider3:0,Rate\noptions:gmem=x\nin_pin:left\nimport x.jsfx-inc\n\n@init\nfunction foo(a, b*, #s) local(x, y) global(g*, h) instance(i j.k) (\n  this.z = a + b.c; i.q = 1; this..up = 2; x = y ? a : b.d;\n);\nfunction bar() ( this.foo(1, this.w, #t); this..in.foo(1, q, #t); inst.a.b.foo(2, r, \"s\"); );\nobj.sub.bar();\n@slider\nfoo = slider1 % 3;\n@sample\nspl0 *= foo;\n",
     "@init\nx = (1 + 2) * 3 / 4 - 5 ^ 2 % 7;\nx <<= 1;\ny = 1 << 3 >> 1 & 2 | 4 ~ 5;\nz = x == y && !x || y !== 2;\nx %= 2; x |= 1; x &= 3; x ~= 1; x ^= 2;\nx[1] = y[]; #str = \"a\" \"b\"; 'c'; $'c'; $xFF; $~7; $pi;\nwhile (x > 0) ( x -= 1; );\nloop(10, x += 1;);\nsprintf(#s, \"%{é}d %d %%\", x);\nx ? y : z;\nx ? : z;\nx ? y;\n",
-    "@init\n@sample\r\nfunction f() ( spl(0) + 1 );\r\nf();\r\n@gfx 100 200 // c\r\ngfx_x = 1; mouse_x;\r\n@block\n/* é😀 */ a.b.c = 1;\n@unknown\n",
+    "@init\n@sample\r\nfunction f() ( spl(0) + 1 );\r\nf();\r\n@gfx 100 200 // c\r\ngfx_x = 1; mouse_x; gfx_set(.5, 1 /* é */); gfx_set(1/2, gfx_x, 0); gfx_setpixel(1, 0, .5);\r\ngfx_clear = 1 + 2*256 + 3*65536; gfx_clear = 0xFF; gfx_r = gfx_g = .5; gfx_b = 1; gfx_a = 1/2;\r\n@block\n/* é😀 */ a.b.c = 1;\n@unknown\n",
     "desc:x\n@init\nfunction while(a) (a); function loop(a,b) (a;); function g(,,a,,b,) local(,) (;);\nfunction h this.a(b*) (b.c.d = 1; b = 2);\nh.i.g(1 ? 2 : k, n.o);\nthis.x = 1; _global.a = 2; reg01 = 3; slider300 = 1; slider7 = 2;\n",
 ];
 
@@ -74,7 +74,9 @@ const SNIPPETS: [&str; 46] = [
 
 fn exercise(source: &str) {
     let (program, issues) = File::lint_with_default_config(source);
-    inlay_hints::inlay_hints(&program, &issues, &program.files);
+    for hints in inlay_hints::inlay_hints(&program, &issues, &program.files) {
+        colors::document_colors(source, &hints.colors);
+    }
     let _ = write_report(&issues.into_issues(), &mut std::io::sink());
     let completer = Completer::new(true);
     let builtins = Builtins::new();
@@ -93,6 +95,13 @@ fn exercise(source: &str) {
             references::find(&document, position, true);
             hover::hover(&document, position, None);
             definition::import_at(source, position);
+            let color = Color {
+                red: 0.2,
+                green: 0.5,
+                blue: 1.0,
+                alpha: 0.5,
+            };
+            colors::color_presentations(source, Range::new(position, position), color);
         }
     }
 }

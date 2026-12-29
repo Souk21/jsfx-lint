@@ -338,6 +338,8 @@ slider_automate(2 ^ 3); // same
 # *slider_show(mask_or_sliderX, value)
 Changes the visibility of sliders: 0 hides, 1 shows and -1 toggles. Returns the mask of the ones that are visible, among those that were requested.
 
+`value` is required, so the visibility can't be read without changing it.
+
 The first parameter is a slider variable, or a bitmask: 1 for the first slider, 2 for the second, 4 for the third...
 
 *REAPER 6.30+*
@@ -563,7 +565,7 @@ Draws an arc of the circle centered at `x`,`y`, between two angles in radians.
 *REAPER 4.60+*
 
 # *gfx_blit(source, [scale, rotation, srcx, srcy, srcw, srch, destx, desty, destw, desth, rotxoffs, rotyoffs]) "gfx"
-Draws an image, using `gfx_a` and `gfx_mode`.
+Draws an image, using `gfx_a` and `gfx_mode`. Nothing is drawn if `scale` or `rotation` is missing.
 
 - `source`: 0 to 127 for an image (or a `filename:` line), -1 for the main framebuffer
 - `scale`: 1 is the original size

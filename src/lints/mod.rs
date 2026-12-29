@@ -1,6 +1,7 @@
 pub mod duplicate_arg;
 pub mod duplicate_modifier;
 pub mod empty_modifier;
+pub mod gfx_blit_draws_nothing;
 pub mod gfx_parameters;
 pub mod implicit_parens;
 pub mod inaccessible_builtin;
@@ -45,6 +46,7 @@ pub fn get() -> Vec<Lint> {
         duplicate_arg::lint,
         duplicate_modifier::lint,
         empty_modifier::lint,
+        gfx_blit_draws_nothing::lint,
         gfx_parameters::lint,
         implicit_parens::lint,
         inaccessible_builtin::lint,

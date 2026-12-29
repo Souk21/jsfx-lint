@@ -15,9 +15,11 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
-    str,
 };
 use walkdir::WalkDir;
+
+/// In the path of an `import`, on every platform
+const PATH_SEPARATORS: [char; 2] = ['/', '\\'];
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct File {
@@ -66,15 +68,21 @@ pub enum FindImportResult {
     Unreadable(Box<dyn Error>),
 }
 
+/// The official implementation doesn't check the encoding, and some effects are in Latin-1.
+/// Invalid bytes are replaced in the same way as in most editors, so that positions are the same.
+fn decode(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
 impl File {
     pub fn from_filesystem(
         full_path: String,
         short_path: String,
         is_entry: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let raw =
-            fs::read_to_string(&full_path).map_err(|error| format!("{full_path}: {error}"))?;
-        Self::from_source(full_path, short_path, raw, is_entry)
+        let raw = fs::read(&full_path).map_err(|error| format!("{full_path}: {error}"))?;
+        Self::from_source(full_path, short_path, decode(raw), is_entry)
     }
 
     /// Creates a file from its text, which can be different from the one on disk (e.g. unsaved changes in an editor).
@@ -134,7 +142,15 @@ impl File {
 
     /// Identifies a file on disk, however its path is written (`a/../b`, symlinks, ...)
     pub fn canonical_path(path: &str) -> PathBuf {
-        fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
+        fs::canonicalize(path).unwrap_or_else(|_| {
+            // It may not exist yet, or anymore
+            let path = Path::new(path);
+            let parent = path.parent().and_then(|dir| fs::canonicalize(dir).ok());
+            match (parent, path.file_name()) {
+                (Some(parent), Some(name)) => parent.join(name),
+                _ => path.to_path_buf(),
+            }
+        })
     }
 
     /// Finds and loads an import, unless it's in `visited` (canonical paths). Adds it to `visited` if it was loaded.
@@ -168,68 +184,75 @@ impl File {
     }
 
     pub fn find_import_real_path(fx_path: &str, import_path: &str) -> FindImportRealPathResult {
-        fn remove_leftmost_component(path: &str) -> String {
-            let mut iter = Path::new(path).iter();
-            iter.next();
-            iter.collect::<PathBuf>().to_string_lossy().to_string()
-        }
-        let import_path = Path::new(import_path);
-        let Some(parent_dir) = Path::new(fx_path).parent() else {
-            return FindImportRealPathResult::NotFound;
-        };
-        // https://askjf.com/index.php?q=7154s
-        // If you specify a relative_path, e.g a/b/c.jsfx-inc
-        if import_path.is_relative() {
-            // it first looks for path_of_calling_code/a/b/c.jsfx-inc, then path_of_calling_code/b/c.jsfx-inc then path_of_calling_code/c.jsfx-inc.
-            let mut path = import_path.to_string_lossy().to_string();
-            while !path.is_empty() {
-                let relative_path: PathBuf = parent_dir.join(Path::new(&path));
-                if relative_path.exists() {
-                    return FindImportRealPathResult::Found(
-                        relative_path.to_string_lossy().to_string(),
-                    );
-                }
-                path = remove_leftmost_component(&path);
-            }
-        } else if import_path.parent().is_none() {
-            // If you specify a filename only, e.g. c.jsfx-inc, it first looks in path_of_calling_code/c.jsfx-inc.
-            let relative_path = parent_dir.join(import_path);
-            if relative_path.exists() {
-                return FindImportRealPathResult::Found(
-                    relative_path.to_string_lossy().to_string(),
-                );
-            }
-        }
-        if let Some(file_name) = import_path.file_name() {
-            // If the above paths are not found, then it does a recursive search of the JSFX Effects directory for the file in question,
-            // ignoring any relative path. The recursive search is a bit random in the order,
-            // if you have foo/c.jsfx-inc and foo/bar/way/down/deep/c.jsfx-inc, it could return either depending on the filesystem.
-            for entry in WalkDir::new(parent_dir).into_iter().filter_map(Result::ok) {
-                if entry.file_name() == file_name {
-                    return FindImportRealPathResult::Found(
-                        entry.into_path().to_string_lossy().to_string(),
-                    );
-                }
-            }
-            let jsfx_path = Self::jsfx_effects_path();
-            let Some(jsfx_path) = jsfx_path else {
-                return FindImportRealPathResult::NotFound;
-            };
-            if !jsfx_path.exists() {
-                return FindImportRealPathResult::NotFound;
-            }
-            for entry in WalkDir::new(jsfx_path).into_iter().filter_map(Result::ok) {
-                if entry.file_name() == file_name {
-                    return FindImportRealPathResult::Found(
-                        entry.into_path().to_string_lossy().to_string(),
-                    );
-                }
-            }
-        }
-        FindImportRealPathResult::NotFound
+        let effects_dir = Self::jsfx_effects_path();
+        Self::search_import(fx_path, import_path, effects_dir.as_deref())
+            .map_or(FindImportRealPathResult::NotFound, |path| {
+                FindImportRealPathResult::Found(path.to_string_lossy().to_string())
+            })
     }
 
-    fn jsfx_effects_path() -> Option<PathBuf> {
+    /// Same as `effectLoadState::load` and `scanForEffect` in the official implementation, except that it starts from the
+    /// directory of the last file that was loaded, instead of the one of the file that contains the `import`
+    pub(crate) fn search_import(
+        fx_path: &str,
+        import_path: &str,
+        effects_dir: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let parent_dir = Path::new(fx_path).parent()?;
+        if let Some(path) = Self::import_candidates(parent_dir, import_path).find(|p| p.exists()) {
+            return Some(path);
+        }
+
+        // Then a/b/c in the Effects directory
+        let effects_dir = effects_dir?;
+        if !import_path.contains("..") {
+            let full_path = Self::join_import(effects_dir, import_path);
+            if full_path.is_file() {
+                return Some(full_path);
+            }
+        }
+
+        // Then any file named c in there. The order depends on the filesystem.
+        let name = Self::import_name(import_path);
+        WalkDir::new(effects_dir)
+            .min_depth(1)
+            .follow_links(true)
+            .into_iter()
+            .filter_entry(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."))
+            .filter_map(Result::ok)
+            .find(|entry| {
+                !entry.file_type().is_dir() && entry.file_name().eq_ignore_ascii_case(name)
+            })
+            .map(walkdir::DirEntry::into_path)
+    }
+
+    /// Where an import can be next to a file, by priority. For a/b/c: a/b/c, b/c, then c.
+    pub(crate) fn import_candidates(
+        dir: &Path,
+        import_path: &str,
+    ) -> impl Iterator<Item = PathBuf> {
+        let first = Some(import_path).filter(|path| !path.is_empty());
+        std::iter::successors(first, |path| {
+            let (_, path) = path.split_once(PATH_SEPARATORS)?;
+            (!path.is_empty()).then_some(path)
+        })
+        .map(move |path| Self::join_import(dir, path))
+    }
+
+    /// `join` would ignore the directory if the path was absolute
+    fn join_import(dir: &Path, import_path: &str) -> PathBuf {
+        dir.join(import_path.trim_start_matches(PATH_SEPARATORS))
+    }
+
+    /// Name of the file in the path of an `import`
+    pub(crate) fn import_name(import_path: &str) -> &str {
+        import_path
+            .rsplit(PATH_SEPARATORS)
+            .next()
+            .unwrap_or(import_path)
+    }
+
+    pub(crate) fn jsfx_effects_path() -> Option<PathBuf> {
         if cfg!(target_os = "windows") {
             let app_data = std::env::var_os("APPDATA")?;
             Some(PathBuf::from(app_data).join("REAPER").join("Effects"))
@@ -324,7 +347,7 @@ impl File {
         let errors = String::from_utf8_lossy(&errors);
         let error = errors.trim();
         if error.is_empty() {
-            return Ok(Ok(str::from_utf8(&output).unwrap_or_default().to_string()));
+            return Ok(Ok(decode(output)));
         }
         // e.g. "Error: 12: preprocessor: syntax error". The line is wrong after a multiline block, so it's removed.
         let message = error
@@ -343,8 +366,8 @@ impl File {
     }
 
     pub fn from_stdin() -> Result<Self, Box<dyn Error>> {
-        let mut buf = String::new();
-        std::io::BufReader::new(std::io::stdin().lock()).read_to_string(&mut buf)?;
-        Self::from_str(&buf)
+        let mut buf = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut buf)?;
+        Self::from_str(&decode(buf))
     }
 }

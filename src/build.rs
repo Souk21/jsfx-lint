@@ -84,7 +84,7 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
     let mut string_to_severity = Vec::new();
     let mut config_lines = Vec::new();
     let mut string_to_issue_kind = Vec::new();
-    let mut issue_kind_to_string = Vec::new();
+    let mut issue_kind_names = Vec::new();
     let mut severities_enum = Vec::new();
 
     for severity in SEVERITIES {
@@ -107,8 +107,8 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
         string_to_issue_kind.push(quote! {
             #issue_kind => Some(IssueKind::#issue_kind_ident)
         });
-        issue_kind_to_string.push(quote! {
-            &IssueKind::#issue_kind_ident => #issue_kind
+        issue_kind_names.push(quote! {
+            Self::#issue_kind_ident => #issue_kind
         });
         issue_kinds.push(issue_kind_ident.clone());
         config_lines.push(quote! {
@@ -126,6 +126,14 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
         pub enum IssueKind {
             #(#issue_kinds,)*
         }
+        impl IssueKind {
+            /// Name in the config, e.g. `my_lint`
+            pub fn name(&self) -> &'static str {
+                match self {
+                    #(#issue_kind_names),*
+                }
+            }
+        }
         pub fn get_default_config() -> HashMap<IssueKind, Severity> {
             let mut config = HashMap::new();
             #(#config_lines)*
@@ -141,11 +149,6 @@ fn generate_config() -> Result<(), Box<dyn std::error::Error>> {
             match s {
                 #(#string_to_issue_kind),*,
                 _ => None,
-            }
-        }
-        pub fn issue_kind_to_string(kind: &IssueKind) -> &'static str {
-            match kind {
-                #(#issue_kind_to_string),*,
             }
         }
     };
@@ -500,53 +503,34 @@ fn generate_functions() -> Result<Docs, Box<dyn std::error::Error>> {
     Ok(docs)
 }
 
-fn get_eel_pp_path() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "bin/eel_pp_win.exe"
-    } else if cfg!(target_os = "linux") {
-        "bin/eel_pp_linux"
-    } else if cfg!(target_os = "macos") {
-        "bin/eel_pp_macos"
-    } else {
-        panic!("Unsupported target os")
-    }
+/// Path in `bin/`, and file name to copy it to. `cfg!` would be about the machine that builds, not about the target.
+fn get_eel_pp() -> Result<(&'static str, &'static str), Box<dyn Error>> {
+    let os = env::var("CARGO_CFG_TARGET_OS")?;
+    let arch = env::var("CARGO_CFG_TARGET_ARCH")?;
+    Ok(match (os.as_str(), arch.as_str()) {
+        // Windows emulates x64 on ARM
+        ("windows", "x86_64" | "aarch64") => ("bin/eel_pp_win.exe", "eel_pp.exe"),
+        ("linux", "x86_64") => ("bin/eel_pp_linux", "eel_pp"),
+        ("linux", "aarch64") => ("bin/eel_pp_linux_arm64", "eel_pp"),
+        ("macos", "x86_64") => ("bin/eel_pp_macos", "eel_pp"),
+        ("macos", "aarch64") => ("bin/eel_pp_macos_arm64", "eel_pp"),
+        _ => return Err(format!("no eel_pp binary for {os} {arch}").into()),
+    })
 }
 
-fn get_eel_pp_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "eel_pp.exe"
-    } else if cfg!(target_os = "linux") || cfg!(target_os = "macos") {
-        "eel_pp"
-    } else {
-        panic!("Unsupported target os")
-    }
-}
-
-pub fn copy_eel_pp_to_output() -> Result<(), Box<dyn Error>> {
-    // Original is from the crate "copy_to_output" https://crates.io/crates/copy_to_output/
-    // Adapted to use fs::copy and rename the file.
-    let build_type = &env::var("PROFILE")?;
-    let mut out_path = PathBuf::new();
-    out_path.push("target");
-
-    // This is a hack, ideally we would plug into https://docs.rs/cargo/latest/cargo/core/compiler/enum.CompileKind.html
-    // However, since the path follows predictable rules https://doc.rust-lang.org/cargo/guide/build-cache.html
-    // we can just check our parent path for the pattern target/{triple}/{profile}.
-    // If it is present, we know CompileKind::Target was used, otherwise CompileKind::Host was used.
-    // Best effort since the existing tests aren't intended to be run in a real build this won't exist.
-    // Unclear if that also means people in the wild are using the crate similarly, so avoiding any risk of break.
-    if let Ok(triple) = std::env::var("TARGET")
-        && let Some(out_dir) = env::var_os("OUT_DIR")
-        && let Some(out_dir) = out_dir.to_str()
-        && out_dir.contains(&format!("target{}{}", std::path::MAIN_SEPARATOR, triple))
-    {
-        out_path.push(triple);
-    }
-    out_path.push(build_type);
-    out_path.push(get_eel_pp_name());
-    fs::copy(get_eel_pp_path(), out_path)?;
-    // For the tests
+/// Copies it next to the executable, and to `OUT_DIR` for the tests
+fn copy_eel_pp_to_output() -> Result<(), Box<dyn Error>> {
+    let (source, name) = get_eel_pp()?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
-    fs::copy(get_eel_pp_path(), out_dir.join(get_eel_pp_name()))?;
+    // Cargo doesn't tell where the executable will be. `OUT_DIR` is `{profile_dir}/build/{package}-{hash}/out`, or
+    // `{profile_dir}/build/{package}/{hash}/out` in recent versions.
+    let profile_dir = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .ok_or_else(|| format!("no build directory in {}", out_dir.display()))?;
+    for dir in [profile_dir, &out_dir] {
+        fs::copy(source, dir.join(name)).map_err(|error| format!("{source}: {error}"))?;
+    }
     Ok(())
 }

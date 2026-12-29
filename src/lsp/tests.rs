@@ -1,36 +1,45 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use lsp_server::{Connection, Message, Notification, Request};
+use lsp_server::{Connection, Message, Notification, Request, Response};
 use lsp_types::{
-    CompletionItem, Diagnostic, DiagnosticSeverity, Location, Position, PublishDiagnosticsParams,
-    Range, Url,
+    CompletionItem, Diagnostic, DiagnosticSeverity, Location, NumberOrString, Position,
+    PublishDiagnosticsParams, Range, Url,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::run;
-use crate::get_default_config;
 
 /// Editor connected to a server that runs in another thread
 struct Client {
     connection: Connection,
     server: JoinHandle<()>,
+    /// Received while waiting for a response. Diagnostics can be sent at any time.
+    received: RefCell<VecDeque<Message>>,
     /// Nothing is written to it. Not created, so imports are only found in open documents that were `save`d.
     dir: PathBuf,
 }
 
 impl Client {
     fn new() -> Self {
+        Self::with_params(json!({"capabilities": {}}))
+    }
+
+    /// `params` are the ones of `initialize`
+    fn with_params(params: Value) -> Self {
         let (server, connection) = Connection::memory();
-        let server = thread::spawn(|| run(server, get_default_config()).unwrap());
+        let server = thread::spawn(|| run(server).unwrap());
         let client = Self {
             connection,
             server,
+            received: RefCell::default(),
             dir: std::env::temp_dir().join(format!("jsfx-lint-{}", Uuid::new_v4())),
         };
-        let response = client.request("initialize", json!({"capabilities": {}}));
+        let response = client.request("initialize", params);
         assert_eq!(response["capabilities"]["textDocumentSync"], 1);
         client.notify("initialized", json!({}));
         client
@@ -41,6 +50,12 @@ impl Client {
     }
 
     fn receive(&self) -> Message {
+        let received = self.received.borrow_mut().pop_front();
+        received.unwrap_or_else(|| self.receive_new())
+    }
+
+    /// Ignores the messages that were received while waiting for a response
+    fn receive_new(&self) -> Message {
         let timeout = Duration::from_secs(30);
         self.connection.receiver.recv_timeout(timeout).unwrap()
     }
@@ -51,10 +66,27 @@ impl Client {
 
     fn request(&self, method: &str, params: Value) -> Value {
         self.send(Request::new(1.into(), method.to_string(), params));
-        let Message::Response(response) = self.receive() else {
-            panic!("Expected a response to {method}");
+        serde_json::to_value(self.response()).unwrap()["result"].clone()
+    }
+
+    /// Waits for the next response, and keeps the other messages for `receive`
+    fn response(&self) -> Response {
+        loop {
+            match self.receive_new() {
+                Message::Response(response) => return response,
+                message => self.received.borrow_mut().push_back(message),
+            }
+        }
+    }
+
+    /// Waits for the next request of the server, which must be this one, and returns its parameters
+    fn server_request(&self, method: &str) -> Value {
+        let Message::Request(request) = self.receive() else {
+            panic!("Expected a request");
         };
-        serde_json::to_value(response).unwrap()["result"].clone()
+        assert_eq!(request.method, method);
+        self.send(Response::new_ok(request.id, Value::Null));
+        request.params
     }
 
     fn uri(&self, name: &str) -> Url {
@@ -88,6 +120,14 @@ impl Client {
         );
     }
 
+    /// Tells the server that a file was created (1), changed (2) or deleted (3) on disk
+    fn file_event(&self, uri: &Url, change: i32) {
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": uri, "type": change}]}),
+        );
+    }
+
     /// Waits for the next diagnostics, which must be for this document and version
     fn diagnostics(&self, uri: &Url, version: impl Into<Option<i32>>) -> Vec<Diagnostic> {
         let Message::Notification(notification) = self.receive() else {
@@ -104,6 +144,7 @@ impl Client {
         self.request("shutdown", Value::Null);
         self.notify("exit", Value::Null);
         self.server.join().unwrap();
+        assert!(self.received.borrow().is_empty());
         assert!(self.connection.receiver.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -201,6 +242,170 @@ fn imports() {
     client.close(&import);
     assert_eq!(client.diagnostics(&import, None), []);
     assert_eq!(errors(&client.diagnostics(&effect, 1)).len(), 1);
+    client.shutdown();
+}
+
+#[test]
+fn imports_changed_on_disk() {
+    let client = Client::new();
+    let effect = client.uri("a.jsfx");
+    let import = client.uri("lib/b.jsfx-inc");
+    client.save("a.jsfx", "");
+    client.open(&effect, "desc:a\nimport lib/b.jsfx-inc\n@init\nfoo();\n");
+    // The import and the function
+    assert_eq!(errors(&client.diagnostics(&effect, 1)).len(), 2);
+
+    client.save("lib/b.jsfx-inc", "@init\nfunction foo() (1;);\n");
+    client.file_event(&import, 1);
+    assert_eq!(client.diagnostics(&effect, 1), []);
+
+    client.save("lib/b.jsfx-inc", "@init\nfunction bar() (1;);\n");
+    client.file_event(&client.uri("unrelated.txt"), 2);
+    client.file_event(&import, 2);
+    assert_eq!(errors(&client.diagnostics(&effect, 1)).len(), 1);
+
+    // The text of the editor is used, not the one on disk
+    client.open(&import, "@init\nfunction foo() (1;);\n");
+    assert_eq!(client.diagnostics(&effect, 1), []);
+    assert_eq!(client.diagnostics(&import, 1), []);
+    client.file_event(&import, 2);
+    client.close(&import);
+    assert_eq!(client.diagnostics(&import, None), []);
+    assert_eq!(errors(&client.diagnostics(&effect, 1)).len(), 1);
+
+    // Only the directory is in the events
+    let lib = client.dir.join("lib");
+    std::fs::rename(&lib, client.dir.join("other")).unwrap();
+    client.file_event(&client.uri("lib"), 3);
+    // Only the Effects directory is searched
+    assert_eq!(errors(&client.diagnostics(&effect, 1)).len(), 2);
+    client.save("lib/b.jsfx-inc", "@init\nfunction foo() (1;);\n");
+    client.file_event(&client.uri("lib"), 1);
+    assert_eq!(client.diagnostics(&effect, 1), []);
+    client.shutdown();
+}
+
+#[test]
+fn watches_files_if_supported() {
+    let watchers = |capabilities: Value| -> Option<Value> {
+        let params =
+            json!({"capabilities": {"workspace": {"didChangeWatchedFiles": capabilities}}});
+        let request = super::watcher::watch_files(&params)?;
+        assert_eq!(request.method, "client/registerCapability");
+        let registration = request.params["registrations"][0].clone();
+        assert_eq!(registration["method"], "workspace/didChangeWatchedFiles");
+        Some(registration["registerOptions"]["watchers"].clone())
+    };
+    assert_eq!(watchers(Value::Null), None);
+    assert_eq!(watchers(json!({"dynamicRegistration": false})), None);
+    assert_eq!(
+        watchers(json!({"dynamicRegistration": true})),
+        Some(json!([{"globPattern": "**/*"}]))
+    );
+    // The second one depends on whether REAPER is installed
+    let all = watchers(json!({"dynamicRegistration": true, "relativePatternSupport": true}));
+    assert_eq!(all.unwrap()[0], json!({"globPattern": "**/*"}));
+}
+
+#[test]
+fn watches_imports_outside_of_the_workspace() {
+    let capabilities = json!({"dynamicRegistration": true, "relativePatternSupport": true});
+    let root = std::env::temp_dir().join(format!("jsfx-lint-{}", Uuid::new_v4()));
+    let client = Client::with_params(json!({
+        "capabilities": {"workspace": {"didChangeWatchedFiles": capabilities}},
+        "workspaceFolders": [{"uri": Url::from_file_path(&root).unwrap(), "name": "a"}],
+    }));
+    client.server_request("client/registerCapability");
+    // The number of directories, as they are watched in any order
+    let watched = |count: usize| -> Vec<(String, PathBuf)> {
+        let mut watched: Vec<_> = (0..count)
+            .map(|_| {
+                let params = client.server_request("client/registerCapability");
+                let registration = &params["registrations"][0];
+                let pattern = &registration["registerOptions"]["watchers"][0]["globPattern"];
+                assert_eq!(pattern["pattern"], "*");
+                let uri = Url::parse(pattern["baseUri"].as_str().unwrap()).unwrap();
+                let id = registration["id"].as_str().unwrap().to_string();
+                (id, uri.to_file_path().unwrap())
+            })
+            .collect();
+        watched.sort_by(|a, b| a.1.cmp(&b.1));
+        watched
+    };
+    let unwatched = || {
+        let params = client.server_request("client/unregisterCapability");
+        let ids = params["unregisterations"].as_array().unwrap().iter();
+        let mut ids: Vec<_> = ids.map(|r| r["id"].as_str().unwrap().to_string()).collect();
+        ids.sort();
+        ids
+    };
+
+    client.save("fx/a.jsfx", "");
+    client.save("lib/b", "import c/d/e\n");
+    let dir = client.dir.canonicalize().unwrap();
+    let uri = client.uri("fx/a.jsfx");
+    client.open(&uri, "desc:a\nimport ../lib/b\n");
+    client.diagnostics(&uri, 1);
+    let first = watched(2);
+    assert_eq!(
+        (&first[0].1, &first[1].1),
+        (&dir.join("fx"), &dir.join("lib"))
+    );
+
+    // Only a part of the path of the missing import exists
+    std::fs::create_dir(dir.join("lib/c")).unwrap();
+    client.file_event(&client.uri("lib/c"), 1);
+    let second = watched(1);
+    assert_eq!(second[0].1, dir.join("lib/c"));
+    client.save("lib/c/d/e", "");
+    client.file_event(&client.uri("lib/c/d"), 1);
+    let third = watched(1);
+    assert_eq!(third[0].1, dir.join("lib/c/d"));
+    // Nothing is missing in there anymore
+    assert_eq!(unwatched(), [second[0].0.clone()]);
+
+    client.close(&uri);
+    client.diagnostics(&uri, None);
+    let mut ids = [&first[0].0, &first[1].0, &third[0].0].map(String::clone);
+    ids.sort();
+    assert_eq!(unwatched(), ids);
+
+    // Already watched
+    let uri = Url::from_file_path(root.join("a.jsfx")).unwrap();
+    client.open(&uri, "desc:a\n");
+    client.diagnostics(&uri, 1);
+    client.shutdown();
+}
+
+#[test]
+fn settings() {
+    let lints = json!({"unknown_function": "warning", "nope": "error"});
+    let client = Client::with_params(json!({
+        "capabilities": {},
+        "initializationOptions": {"lints": lints},
+    }));
+    let uri = client.uri("a.jsfx");
+    client.open(&uri, "desc:a\n@init\nfoo();\n");
+    let diagnostics = client.diagnostics(&uri, 1);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::WARNING));
+    let code = NumberOrString::String("unknown_function".to_string());
+    assert_eq!(diagnostics[0].code, Some(code));
+
+    let change = |settings: Value| {
+        client.notify(
+            "workspace/didChangeConfiguration",
+            json!({"settings": settings}),
+        );
+    };
+    change(json!({"jsfx-lint": {"lints": {"unknown_function": "silent"}}}));
+    assert_eq!(client.diagnostics(&uri, 1), []);
+    // Not about this server
+    change(Value::Null);
+    change(json!({"other": {}}));
+    // Back to the default
+    change(json!({"jsfx-lint": {}}));
+    assert_eq!(errors(&client.diagnostics(&uri, 1)).len(), 1);
     client.shutdown();
 }
 
@@ -417,6 +622,51 @@ fn inlay_hints() {
 }
 
 #[test]
+fn colors() {
+    let client = Client::new();
+    let uri = client.uri("a.jsfx");
+    let text = "desc:a\n@gfx\nred = 1;\ngfx_set(1, 0, 0);\ngfx_set(red, 0, 0);\n";
+    client.open(&uri, text);
+    client.diagnostics(&uri, 1);
+    let method = "textDocument/documentColor";
+    let params = json!({"textDocument": {"uri": uri}});
+    let colors = client.request(method, params.clone());
+    let red = json!({"red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0});
+    let range = |line: u32, end: u32| json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": end}});
+    assert_eq!(
+        colors,
+        json!([
+            {"range": range(3, 16), "color": red, "isEditable": true},
+            {"range": range(4, 18), "color": red, "isEditable": false},
+        ])
+    );
+
+    let present = |range: Value| {
+        let color = json!({"red": 0.0, "green": 0.2, "blue": 0.0, "alpha": 1.0});
+        let params = json!({"textDocument": {"uri": uri}, "range": range, "color": color});
+        client.request("textDocument/colorPresentation", params)
+    };
+    let presentations = present(range(3, 16));
+    assert_eq!(presentations[0]["label"], "gfx_set(0, 0.2, 0)");
+    assert_eq!(presentations[0]["textEdit"]["newText"], "0, 0.2, 0");
+    assert_eq!(present(range(4, 18)), json!([]));
+
+    // Literals don't need code that can be parsed
+    client.change(&uri, 2, &format!("{text}(\n"));
+    client.send(Request::new(2.into(), method.into(), params));
+    client.diagnostics(&uri, 2);
+    let Message::Response(response) = client.receive() else {
+        panic!("Expected a response");
+    };
+    let response = serde_json::to_value(response).unwrap();
+    assert_eq!(response["result"].as_array().unwrap().len(), 1);
+
+    let unknown = json!({"textDocument": {"uri": client.uri("unknown.jsfx")}});
+    assert_eq!(client.request(method, unknown), json!([]));
+    client.shutdown();
+}
+
+#[test]
 fn only_the_effects_that_use_an_import_are_linted_again() {
     let client = Client::new();
     client.save("b.jsfx-inc", "import c.jsfx-inc\n");
@@ -585,6 +835,100 @@ fn hints_of_imports() {
 }
 
 #[test]
+fn refreshes_hints_and_colors() {
+    let client = Client::with_params(json!({
+        "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
+        "initializationOptions": {"colorsChanged": true},
+    }));
+    let next_refresh = || {
+        let Message::Request(request) = client.receive() else {
+            panic!("Expected a request");
+        };
+        assert_eq!(request.method, "workspace/inlayHint/refresh");
+        client.send(Response::new_ok(request.id.clone(), Value::Null));
+        request.id
+    };
+    let next_colors_changed = |uri: &Url| {
+        let Message::Notification(notification) = client.receive() else {
+            panic!("Expected a notification");
+        };
+        assert_eq!(notification.method, "jsfx-lint/colorsChanged");
+        assert_eq!(notification.params, json!({"uri": uri}));
+    };
+    let import_text = |red: &str| format!("@init\nred = {red};\n");
+    client.save("refreshed.jsfx-inc", &import_text("0"));
+    let effect = client.uri("a.jsfx");
+    let import = client.uri("refreshed.jsfx-inc");
+    // The editor requests the hints of a new text itself
+    client.open(
+        &effect,
+        "desc:a\nimport refreshed.jsfx-inc\n@gfx\ngfx_set(red, 0, 0);\n",
+    );
+    client.diagnostics(&effect, 1);
+    client.open(&import, &import_text("0"));
+    client.diagnostics(&import, 1);
+
+    // The effect shows other values when the import changes
+    client.change(&import, 2, &import_text("1"));
+    next_colors_changed(&effect);
+    client.diagnostics(&import, 2);
+    let first = next_refresh();
+    let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 0}});
+    let params = json!({"textDocument": {"uri": effect}, "range": range});
+    let hints = client.request("textDocument/inlayHint", params);
+    assert_eq!(hints[0]["label"], "= 1");
+
+    // Nothing to refresh if the values are the same
+    client.change(&import, 3, &import_text("1 "));
+    client.diagnostics(&import, 3);
+
+    client.change(&import, 4, &import_text("0.5"));
+    next_colors_changed(&effect);
+    client.diagnostics(&import, 4);
+    assert_ne!(next_refresh(), first);
+    client.shutdown();
+}
+
+#[test]
+fn refreshes_hints_of_imports() {
+    let client = Client::with_params(json!({
+        "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
+    }));
+    let text = "@gfx\ny = SIZE;\n";
+    client.save("refreshed.jsfx-inc", text);
+    let import = client.uri("refreshed.jsfx-inc");
+    let effect = client.uri("a.jsfx");
+    client.open(&import, text);
+    client.diagnostics(&import, 1);
+    let effect_text =
+        |size: i32| format!("desc:a\nimport refreshed.jsfx-inc\n@init\nSIZE = {size};\n");
+    let expect_refresh = |version: i32| {
+        // The diagnostics of the import can also change
+        let mut is_effect_published = false;
+        loop {
+            match client.receive() {
+                Message::Notification(notification) => {
+                    let params = &notification.params;
+                    is_effect_published |=
+                        params["uri"] == json!(effect) && params["version"] == version;
+                }
+                Message::Request(request) => {
+                    assert_eq!(request.method, "workspace/inlayHint/refresh");
+                    break;
+                }
+                Message::Response(_) => panic!("Expected a refresh"),
+            }
+        }
+        assert!(is_effect_published);
+    };
+    client.open(&effect, &effect_text(8));
+    expect_refresh(1);
+    client.change(&effect, 2, &effect_text(9));
+    expect_refresh(2);
+    client.shutdown();
+}
+
+#[test]
 fn symbols_of_the_effects_from_an_import() {
     let client = Client::new();
     let text = "@init\nfunction lib() (glob; foo; helper(););\n@gfx\nlater();\n";
@@ -705,25 +1049,16 @@ fn expansion() {
         "textDocument/documentSymbol",
         json!({"textDocument": {"uri": uri}}),
     );
-    let Message::Response(response) = client.receive() else {
-        panic!("Expected a response");
-    };
-    assert_eq!(response.id, 3.into());
-    let response = loop {
-        match client.receive() {
-            Message::Response(response) => break serde_json::to_value(response).unwrap(),
-            // The document is also linted
-            _ => continue,
-        }
-    };
+    assert_eq!(client.response().id, 3.into());
+    let response = serde_json::to_value(client.response()).unwrap();
     assert_eq!(response["id"], 2);
     let error = response["error"]["message"].as_str().unwrap();
     assert!(
         error.contains("line 3") && error.contains("endless loop"),
         "{error}"
     );
-    client.close(&uri);
-    client.diagnostics(&uri, None);
+    // The document is also linted
+    client.diagnostics(&uri, 3);
     client.shutdown();
 }
 

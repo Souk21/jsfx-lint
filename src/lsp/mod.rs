@@ -1,10 +1,11 @@
 //! Language server, over stdin and stdout. It publishes diagnostics, completes code, describes, finds and highlights symbols,
-//! and shows the value of constant variables.
+//! shows the value of constant variables, and shows and edits colors.
 //!
 //! The main thread receives messages, and forwards document changes to a worker thread, which does the linting.
 //! A `Program` can't be sent between threads (it uses `Rc`), so it never leaves the worker.
 //! Linting can take seconds, so requests are answered by the main thread, from the text and the symbols that the worker found
-//! in the other files of the program. Hover also shows the values that the worker found, if the text hasn't changed since. Inlay hints need the `Program`, so the worker answers these requests, once the document is linted.
+//! in the other files of the program. Hover also shows the values that the worker found, if the text hasn't changed since. Inlay hints
+//! and colors need the `Program`, so the worker answers these requests, once the document is linted.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -15,31 +16,37 @@ use std::thread;
 
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::{
-    DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
+    DidChangeConfiguration, DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
+    DidOpenTextDocument, Notification as _,
 };
 use lsp_types::request::{
-    Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, InlayHintRequest, References,
-    Request as _, ResolveCompletionItem, SemanticTokensFullRequest,
+    ColorPresentationRequest, Completion, DocumentColor, DocumentSymbolRequest, GotoDefinition,
+    HoverRequest, InlayHintRequest, References, Request as _, ResolveCompletionItem,
+    SemanticTokensFullRequest,
 };
 use lsp_types::{
-    CompletionItem, CompletionOptions, CompletionParams, DidChangeTextDocumentParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentSymbol, DocumentSymbolParams,
-    GotoDefinitionParams, Hover, HoverParams, InlayHintParams, Location, OneOf, Position, Range,
-    ReferenceParams, SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions,
-    SemanticTokensParams, ServerCapabilities, TextDocumentIdentifier, TextDocumentPositionParams,
-    TextDocumentSyncKind, Url,
+    ColorPresentation, ColorPresentationParams, ColorProviderCapability, CompletionItem,
+    CompletionOptions, CompletionParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
+    DidChangeWatchedFilesParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DocumentColorParams, DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, Hover,
+    HoverParams, InlayHintParams, Location, OneOf, Position, Range, ReferenceParams,
+    SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
+    ServerCapabilities, TextDocumentIdentifier, TextDocumentPositionParams, TextDocumentSyncKind,
+    Url,
 };
 
 use crate::file::{File, FindImportRealPathResult};
-use crate::{IssueKind, Severity, config, get_default_config};
+use crate::{IssueKind, Severity, config};
 use completion::Completer;
 use expand::{ExpandBlock, ExpandFile};
 use inlay_hints::ConstantValues;
 use program_symbols::{Linked, ProgramSymbols, Programs, importers_of};
 use symbol::{Builtins, Document, Place};
-use worker::{Event, Worker};
+use watcher::{ImportWatcher, watch_files};
+use worker::{DocumentRequest, Event, Refreshes, RequestKind, Worker};
 
 mod code;
+pub(crate) mod colors;
 pub(crate) mod completion;
 pub(crate) mod definition;
 mod expand;
@@ -52,6 +59,7 @@ pub(crate) mod semantic_tokens;
 pub(crate) mod symbol;
 #[cfg(test)]
 mod tests;
+mod watcher;
 mod worker;
 
 /// Symbols of the program of each open document (with its imports), the last time it was linted
@@ -68,17 +76,13 @@ struct Constants {
 
 /// Runs the server until the client disconnects. Nothing else can write to stdout, so errors are logged to stderr.
 pub fn run_stdio() -> Result<(), Box<dyn Error>> {
-    let config = config::load().unwrap_or_else(|error| {
-        eprintln!("Using the default config: {error}");
-        get_default_config()
-    });
     let (connection, io_threads) = Connection::stdio();
-    run(connection, config)?;
+    run(connection)?;
     io_threads.join()?;
     Ok(())
 }
 
-fn run(connection: Connection, config: HashMap<IssueKind, Severity>) -> Result<(), Box<dyn Error>> {
+fn run(connection: Connection) -> Result<(), Box<dyn Error>> {
     let capabilities = ServerCapabilities {
         // Clients send the entire text on each change
         text_document_sync: Some(TextDocumentSyncKind::FULL.into()),
@@ -93,6 +97,7 @@ fn run(connection: Connection, config: HashMap<IssueKind, Severity>) -> Result<(
         hover_provider: Some(true.into()),
         document_symbol_provider: Some(OneOf::Left(true)),
         inlay_hint_provider: Some(OneOf::Left(true)),
+        color_provider: Some(ColorProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(
             SemanticTokensOptions {
                 legend: semantic_tokens::legend(),
@@ -109,12 +114,18 @@ fn run(connection: Connection, config: HashMap<IssueKind, Severity>) -> Result<(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
 
+    if let Some(request) = watch_files(&params) {
+        connection.sender.send(request.into())?;
+    }
+
     let (events, received_events) = mpsc::channel();
     let programs = LintedPrograms::default();
     let constants = LintedConstants::default();
     let worker = Worker::new(
-        config,
+        load_config(params.pointer("/initializationOptions/lints")),
         connection.sender.clone(),
+        supported_refreshes(&params),
+        ImportWatcher::new(&params),
         programs.clone(),
         constants.clone(),
     );
@@ -157,20 +168,16 @@ fn handle_messages(
                     expand(request, &documents, connection.sender.clone());
                     continue;
                 }
-                if request.method == InlayHintRequest::METHOD {
-                    match serde_json::from_value(request.params) {
-                        Ok(InlayHintParams {
-                            text_document,
-                            range,
-                            ..
-                        }) => events.send(Event::InlayHints {
-                            id: request.id,
-                            uri: text_document.uri,
-                            range,
-                        })?,
+                if matches!(
+                    request.method.as_str(),
+                    InlayHintRequest::METHOD | DocumentColor::METHOD
+                ) {
+                    let id = request.id.clone();
+                    match to_document_request(request) {
+                        Ok(request) => events.send(Event::Request(request))?,
                         Err(error) => {
                             let code = ErrorCode::InvalidParams as i32;
-                            let response = Response::new_err(request.id, code, error.to_string());
+                            let response = Response::new_err(id, code, error.to_string());
                             connection.sender.send(response.into())?;
                         }
                     }
@@ -192,6 +199,11 @@ fn handle_messages(
                     HoverRequest::METHOD => respond::<HoverRequest>(request, |params| {
                         hover(params, builtins, &documents, programs, constants)
                     }),
+                    ColorPresentationRequest::METHOD => {
+                        respond::<ColorPresentationRequest>(request, |params| {
+                            present_color(&params, &documents)
+                        })
+                    }
                     DocumentSymbolRequest::METHOD => {
                         respond::<DocumentSymbolRequest>(request, |params| {
                             Some(outline(&params, builtins, &documents).into())
@@ -219,18 +231,57 @@ fn handle_messages(
                         Event::Closed { uri } => {
                             documents.remove(uri);
                         }
-                        Event::InlayHints { .. } => {}
+                        Event::ConfigChanged(_) | Event::FilesChanged(_) | Event::Request(_) => {}
                     }
                     events.send(event)?;
                 }
                 Ok(None) => {}
                 Err(error) => eprintln!("Invalid notification: {error}"),
             },
-            // The server doesn't send requests
-            Message::Response(_) => {}
+            Message::Response(response) => {
+                if let Err(error) = response.response_result {
+                    eprintln!("Request {} failed: {}", response.id, error.message);
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Severity of the lints, from the settings of the editor. `config.toml` is only for the CLI: it's in the directory of the
+/// executable, which editors may replace when they update it.
+fn load_config(lints: Option<&serde_json::Value>) -> HashMap<IssueKind, Severity> {
+    let (config, errors) = config::from_settings(lints);
+    for error in errors {
+        eprintln!("Invalid lint settings: {error}");
+    }
+    config
+}
+
+/// `params` are the ones of `initialize`
+fn supported_refreshes(params: &serde_json::Value) -> Refreshes {
+    let is_true = |path| params.pointer(path).and_then(serde_json::Value::as_bool) == Some(true);
+    Refreshes {
+        hints: is_true("/capabilities/workspace/inlayHint/refreshSupport"),
+        // Not in the protocol, so clients have to ask for it
+        colors: is_true("/initializationOptions/colorsChanged"),
+    }
+}
+
+/// Parses a request that the worker answers
+fn to_document_request(request: Request) -> Result<DocumentRequest, serde_json::Error> {
+    let Request { id, method, params } = request;
+    let (uri, kind) = if method == InlayHintRequest::METHOD {
+        let params: InlayHintParams = serde_json::from_value(params)?;
+        (
+            params.text_document.uri,
+            RequestKind::InlayHints(params.range),
+        )
+    } else {
+        let params: DocumentColorParams = serde_json::from_value(params)?;
+        (params.text_document.uri, RequestKind::Colors)
+    };
+    Ok(DocumentRequest { id, uri, kind })
 }
 
 /// Parses the parameters of a request, and responds with what `handle` returns
@@ -438,6 +489,16 @@ fn hover(
     })
 }
 
+fn present_color(
+    params: &ColorPresentationParams,
+    documents: &HashMap<Url, String>,
+) -> Vec<ColorPresentation> {
+    let text = documents.get(&params.text_document.uri);
+    text.map_or_else(Vec::new, |text| {
+        colors::color_presentations(text, params.range, params.color)
+    })
+}
+
 fn outline(
     params: &DocumentSymbolParams,
     builtins: &Builtins,
@@ -513,7 +574,7 @@ fn position(line: usize, column: usize) -> Position {
     Position::new(to_u32(line), to_u32(column))
 }
 
-/// Returns `None` if the notification is not about the text of a document
+/// Returns `None` if the notification is not about the text of a document, files on disk, or settings
 fn to_event(notification: Notification) -> Result<Option<Event>, serde_json::Error> {
     let Notification { method, params } = notification;
     let event = match method.as_str() {
@@ -543,6 +604,16 @@ fn to_event(notification: Notification) -> Result<Option<Event>, serde_json::Err
             Some(Event::Closed {
                 uri: params.text_document.uri,
             })
+        }
+        DidChangeWatchedFiles::METHOD => {
+            let params: DidChangeWatchedFilesParams = serde_json::from_value(params)?;
+            Some(Event::FilesChanged(params.changes))
+        }
+        DidChangeConfiguration::METHOD => {
+            let params: DidChangeConfigurationParams = serde_json::from_value(params)?;
+            // Clients may send the settings of other servers, or none
+            let settings = params.settings.get("jsfx-lint");
+            settings.map(|settings| Event::ConfigChanged(load_config(settings.get("lints"))))
         }
         _ => None,
     };

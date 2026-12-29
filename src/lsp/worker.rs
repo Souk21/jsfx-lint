@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -10,12 +10,18 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use indexmap::IndexSet;
-use lsp_server::{Message, Notification, RequestId, Response};
+use lsp_server::{Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
-use lsp_types::{Diagnostic, DiagnosticSeverity, InlayHint, PublishDiagnosticsParams, Range, Url};
+use lsp_types::request::{InlayHintRefreshRequest, Request as _};
+use lsp_types::{
+    Diagnostic, DiagnosticSeverity, FileChangeType, FileEvent, InlayHint, NumberOrString,
+    PublishDiagnosticsParams, Range, TextDocumentIdentifier, Url,
+};
 
+use super::colors::{DocumentColor, document_colors};
 use super::inlay_hints::{self, Hints};
 use super::program_symbols::{ProgramSymbols, importers_of};
+use super::watcher::ImportWatcher;
 use super::{Constants, LintedConstants, LintedPrograms, file_path, position, to_lsp_range};
 use crate::file::{File, OpenFiles};
 use crate::issue::{Issue, IssueTracker};
@@ -24,6 +30,16 @@ use crate::{IssueKind, Severity};
 
 /// Documents are linted when nothing has changed for this long
 const DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Notification that the colors of a document have changed, but not its text. Not in the protocol.
+const COLORS_CHANGED: &str = "jsfx-lint/colorsChanged";
+
+/// What the client can request again when it changes in a document whose text is the same
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Refreshes {
+    pub hints: bool,
+    pub colors: bool,
+}
 
 pub enum Event {
     /// The document was opened or edited
@@ -35,18 +51,23 @@ pub enum Event {
     Closed {
         uri: Url,
     },
+    /// Severity of the lints
+    ConfigChanged(HashMap<IssueKind, Severity>),
+    /// Files were created, changed or deleted on disk
+    FilesChanged(Vec<FileEvent>),
     /// Request that is answered when the latest version of the document is linted
-    InlayHints {
-        id: RequestId,
-        uri: Url,
-        range: Range,
-    },
+    Request(DocumentRequest),
 }
 
-struct HintsRequest {
-    id: RequestId,
-    uri: Url,
-    range: Range,
+pub struct DocumentRequest {
+    pub id: RequestId,
+    pub uri: Url,
+    pub kind: RequestKind,
+}
+
+pub enum RequestKind {
+    InlayHints(Range),
+    Colors,
 }
 
 struct Document {
@@ -81,8 +102,11 @@ struct Linted {
 struct Dependencies {
     /// Canonical paths
     paths: HashSet<PathBuf>,
-    /// Also includes the imports that were not found, as they may exist later
-    names: HashSet<OsString>,
+    /// In lowercase. Also includes the imports that were not found, as they may exist later.
+    names: HashSet<String>,
+    /// Canonical paths of the directories where a change can affect them, except the Effects directory.
+    /// Subdirectories are not included.
+    dirs: HashSet<PathBuf>,
 }
 
 impl Dependencies {
@@ -90,32 +114,97 @@ impl Dependencies {
         let imports = program.files.iter().skip(1);
         let paths = imports.filter_map(|file| file.full_path.as_ref());
         let names = program.import_paths.iter();
-        Self {
+        let mut dependencies = Self {
             paths: paths.map(|path| File::canonical_path(path)).collect(),
             names: names
-                .filter_map(|path| Path::new(path).file_name())
-                .map(OsString::from)
+                .map(|path| File::import_name(path).to_ascii_lowercase())
                 .collect(),
+            dirs: HashSet::new(),
+        };
+        dependencies.dirs = dependencies.find_dirs(program);
+        dependencies
+    }
+
+    fn find_dirs(&self, program: &Program) -> HashSet<PathBuf> {
+        let files = program.files.iter().filter_map(|f| f.full_path.as_ref());
+        // Imports are searched next to the files that import them
+        let mut dirs: HashSet<_> = files
+            .filter_map(|path| Path::new(path).parent())
+            .map(|dir| File::canonical_path(&dir.to_string_lossy()))
+            .collect();
+        if self.has_missing() {
+            let expected: Vec<_> = dirs
+                .iter()
+                .flat_map(|dir| {
+                    let imports = program.import_paths.iter();
+                    imports.flat_map(|import| File::import_candidates(dir, import))
+                })
+                // The directory may not exist yet either
+                .filter_map(|path| {
+                    path.ancestors()
+                        .skip(1)
+                        .find(|dir| dir.is_dir())
+                        .map(Path::to_path_buf)
+                })
+                .map(|dir| File::canonical_path(&dir.to_string_lossy()))
+                .collect();
+            dirs.extend(expected);
         }
+        // Different if the files are symlinks
+        dirs.extend(
+            self.paths
+                .iter()
+                .filter_map(|path| Some(path.parent()?.to_path_buf())),
+        );
+        dirs
+    }
+
+    /// Whether a file or directory that was created, changed or deleted can be one of them, or contain some of them
+    fn may_be_affected_by(&self, path: &Path, change: FileChangeType) -> bool {
+        self.may_contain(path)
+            // Clients may only send one event for a directory that is deleted, renamed or moved
+            || change == FileChangeType::DELETED
+                && self.paths.iter().any(|import| import.starts_with(path))
+            || change == FileChangeType::CREATED && self.has_missing() && path.is_dir()
+    }
+
+    /// Whether some of the imports were not found
+    fn has_missing(&self) -> bool {
+        let found: HashSet<_> = self
+            .paths
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(lowercase)
+            .collect();
+        !self.names.is_subset(&found)
     }
 
     fn may_contain(&self, path: &Path) -> bool {
         self.paths.contains(path)
             || path
                 .file_name()
-                .is_some_and(|name| self.names.contains(name))
+                .is_some_and(|name| self.names.contains(&lowercase(name)))
     }
+}
+
+fn lowercase(name: &OsStr) -> String {
+    name.to_string_lossy().to_ascii_lowercase()
 }
 
 pub struct Worker {
     config: HashMap<IssueKind, Severity>,
     client: Sender<Message>,
+    refreshes: Refreshes,
+    /// `None` if the client can't watch files
+    watcher: Option<ImportWatcher>,
+    /// Number of requests sent to the client, as each one needs a different ID
+    request_count: usize,
     /// Only the latest version of each open document
     documents: HashMap<Url, Document>,
     /// Open documents to lint
     pending: IndexSet<Url>,
     /// Waiting for their document to be linted
-    hints_requests: Vec<HintsRequest>,
+    requests: Vec<DocumentRequest>,
     last_event: Instant,
     /// Whether the reports of the documents may have changed
     are_reports_outdated: bool,
@@ -129,15 +218,20 @@ impl Worker {
     pub fn new(
         config: HashMap<IssueKind, Severity>,
         client: Sender<Message>,
+        refreshes: Refreshes,
+        watcher: Option<ImportWatcher>,
         programs: LintedPrograms,
         constants: LintedConstants,
     ) -> Self {
         Self {
             config,
             client,
+            refreshes,
+            watcher,
+            request_count: 0,
             documents: HashMap::new(),
             pending: IndexSet::new(),
-            hints_requests: Vec::new(),
+            requests: Vec::new(),
             last_event: Instant::now(),
             are_reports_outdated: false,
             programs,
@@ -160,16 +254,27 @@ impl Worker {
             }
             if std::mem::take(&mut self.are_reports_outdated) {
                 self.publish_reports();
+                self.watch_imports();
             }
-            self.answer_hints_requests();
+            self.answer_requests();
         }
     }
 
     fn handle_event(&mut self, event: Event) {
         let (uri, path) = match event {
-            Event::InlayHints { id, uri, range } => {
+            Event::Request(request) => {
                 // Not a change, so it doesn't delay linting
-                self.hints_requests.push(HintsRequest { id, uri, range });
+                self.requests.push(request);
+                return;
+            }
+            Event::ConfigChanged(config) => {
+                self.config = config;
+                self.last_event = Instant::now();
+                self.pending.extend(self.documents.keys().cloned());
+                return;
+            }
+            Event::FilesChanged(changes) => {
+                self.handle_file_changes(&changes);
                 return;
             }
             Event::Changed { uri, version, text } => {
@@ -205,6 +310,50 @@ impl Worker {
                 .map(|(other, _)| other.clone())
                 .collect();
             self.pending.extend(importers);
+        }
+    }
+
+    /// Lints the documents that import these files again
+    fn handle_file_changes(&mut self, changes: &[FileEvent]) {
+        for change in changes {
+            let Some(path) = file_path(&change.uri).map(|path| File::canonical_path(&path)) else {
+                continue;
+            };
+            let is_open = self
+                .documents
+                .values()
+                .any(|document| document.path.as_ref() == Some(&path));
+            if is_open && change.typ == FileChangeType::CHANGED {
+                // The text of the editor is used instead
+                continue;
+            }
+            let importers: Vec<_> = self
+                .documents
+                .iter()
+                .filter(|(_, document)| match &document.linted {
+                    Some(linted) => linted.dependencies.may_be_affected_by(&path, change.typ),
+                    // Not linted yet, so it's already pending, unless the linter panicked
+                    None => may_import(document, &path),
+                })
+                .map(|(uri, _)| uri.clone())
+                .collect();
+            if !importers.is_empty() {
+                self.last_event = Instant::now();
+                self.pending.extend(importers);
+            }
+        }
+    }
+
+    /// Asks the client to watch the directories of the imports of the open documents
+    fn watch_imports(&mut self) {
+        let Some(watcher) = &mut self.watcher else {
+            return;
+        };
+        let linted = self.documents.values().filter_map(|d| d.linted.as_ref());
+        let dirs = linted.flat_map(|linted| linted.dependencies.dirs.iter().cloned());
+        for request in watcher.update(&dirs.collect()) {
+            // This fails if the client disconnected. `run` will return soon.
+            let _ = self.client.send(request.into());
         }
     }
 
@@ -250,8 +399,12 @@ impl Worker {
             .collect();
         // Imports are last
         reports.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let mut have_hints_changed = false;
         for (_, uri, report) in reports {
-            self.publish_report(uri, report);
+            have_hints_changed |= self.publish_report(uri, report);
+        }
+        if have_hints_changed && self.refreshes.hints {
+            self.refresh_hints();
         }
     }
 
@@ -280,9 +433,10 @@ impl Worker {
             })
     }
 
-    fn publish_report(&mut self, uri: Url, report: Report) {
+    /// Returns whether the editor may show outdated hints. It requests them itself when the text changes.
+    fn publish_report(&mut self, uri: Url, report: Report) -> bool {
         let Some(document) = self.documents.get_mut(&uri) else {
-            return;
+            return false;
         };
         let version = document.version;
         let diagnostics = report.diagnostics.clone();
@@ -292,31 +446,68 @@ impl Worker {
         };
         lock(&self.constants).insert(uri.clone(), constants);
         // The hints may be different even if the diagnostics are the same
+        let (have_hints_changed, have_colors_changed) =
+            document.published.as_ref().map_or((false, false), |old| {
+                (
+                    !old.hints.has_same_hints(&report.hints),
+                    old.hints.colors != report.hints.colors,
+                )
+            });
         let published = document.published.replace(report);
         if published.is_none_or(|published| published.diagnostics != diagnostics) {
-            self.publish(uri, Some(version), diagnostics);
+            self.publish(uri.clone(), Some(version), diagnostics);
         }
+        if have_colors_changed && self.refreshes.colors {
+            let params = TextDocumentIdentifier { uri };
+            let notification = Notification::new(COLORS_CHANGED.to_string(), params);
+            // This fails if the client disconnected. `run` will return soon.
+            let _ = self.client.send(notification.into());
+        }
+        have_hints_changed
+    }
+
+    /// Asks the client to request the hints of all the documents again. There is no way to only ask for one.
+    fn refresh_hints(&mut self) {
+        self.request_count += 1;
+        let id = format!("refresh-hints-{}", self.request_count).into();
+        let request = Request::new(id, InlayHintRefreshRequest::METHOD.to_string(), ());
+        // This fails if the client disconnected. `run` will return soon.
+        let _ = self.client.send(request.into());
     }
 
     /// Answers the requests about documents that are up to date (or not open)
-    fn answer_hints_requests(&mut self) {
-        let requests = std::mem::take(&mut self.hints_requests);
+    fn answer_requests(&mut self) {
+        let requests = std::mem::take(&mut self.requests);
         for request in requests {
             let document = self.documents.get(&request.uri);
             if document.is_some_and(|document| self.is_outdated(&request.uri, document)) {
-                self.hints_requests.push(request);
+                self.requests.push(request);
                 continue;
             }
-            let HintsRequest { id, uri, range } = request;
-            let document = self.documents.get(&uri);
-            let report = document.and_then(|document| document.published.as_ref());
-            let hints = report.map_or_else(Vec::new, |report| {
-                let in_range =
-                    |hint: &&InlayHint| (range.start..=range.end).contains(&hint.position);
-                report.hints.hints.iter().filter(in_range).collect()
-            });
+            let DocumentRequest { id, kind, .. } = request;
+            let hints = document
+                .and_then(|document| document.published.as_ref())
+                .map(|report| &report.hints);
+            let response = match kind {
+                RequestKind::InlayHints(range) => {
+                    let in_range =
+                        |hint: &&InlayHint| (range.start..=range.end).contains(&hint.position);
+                    let hints = hints.map_or_else(Vec::new, |hints| {
+                        hints.hints.iter().filter(in_range).collect()
+                    });
+                    Response::new_ok(id, hints)
+                }
+                RequestKind::Colors => {
+                    let computed = hints.map_or(&[][..], |hints| &hints.colors);
+                    let colors = document.map_or_else(Vec::new, |document| {
+                        document_colors(&document.text, computed)
+                    });
+                    let colors: Vec<_> = colors.iter().map(DocumentColor::to_json).collect();
+                    Response::new_ok(id, colors)
+                }
+            };
             // This fails if the client disconnected. `run` will return soon.
-            let _ = self.client.send(Response::new_ok(id, hints).into());
+            let _ = self.client.send(response.into());
         }
     }
 
@@ -452,7 +643,11 @@ fn to_diagnostic(issue: &Issue) -> Diagnostic {
         Severity::Warning => DiagnosticSeverity::WARNING,
         Severity::Style | Severity::Silent => DiagnosticSeverity::INFORMATION,
     };
-    diagnostic(to_lsp_range(&issue.location), severity, issue.text.clone())
+    Diagnostic {
+        // What to put in the settings to change its severity
+        code: Some(NumberOrString::String(issue.kind.name().to_string())),
+        ..diagnostic(to_lsp_range(&issue.location), severity, issue.text.clone())
+    }
 }
 
 /// For errors that are not located in the source

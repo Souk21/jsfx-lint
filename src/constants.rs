@@ -2,8 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::access::TopLevel;
-use crate::location::LocationId;
+use crate::access::{self, TopLevel};
+use crate::arithmetic;
+use crate::ast::Ast;
+use crate::located_ast::LocatedAst;
+use crate::location::{Location, LocationId};
+use crate::operators::BinaryOperator;
 use crate::program::Program;
 use crate::value::Value;
 use crate::variables::{IsBuiltin, Variable};
@@ -91,6 +95,45 @@ pub fn find(program: &Program) -> Vec<Constant<'_>> {
             })
         })
         .collect()
+}
+
+/// Computes an expression. `variable` returns the value of the variable that is read at a location.
+/// Returns `None` if it's not a number, or if it's not known.
+pub fn evaluate(
+    expression: &LocatedAst,
+    variable: &impl Fn(&Location) -> Option<f64>,
+) -> Option<f64> {
+    let ast = &expression.ast;
+    match ast {
+        Ast::Number(number) => arithmetic::parse_number(number),
+        Ast::CharLit(literal) => arithmetic::parse_char_literal(literal),
+        Ast::Identifier { .. } => variable(&expression.location),
+        Ast::Compound { expressions, .. } => evaluate(expressions.last()?, variable),
+        Ast::Unary { operator, operand } => {
+            Some(arithmetic::unary(operator, evaluate(operand, variable)?))
+        }
+        Ast::LogicalAndOr { operator, lhs, rhs } => arithmetic::binary(
+            &BinaryOperator::LogicalAndOr(operator.clone()),
+            evaluate(lhs, variable)?,
+            evaluate(rhs, variable)?,
+        ),
+        Ast::Add { lhs, rhs }
+        | Ast::Sub { lhs, rhs }
+        | Ast::Mul { lhs, rhs }
+        | Ast::Div { lhs, rhs }
+        | Ast::Pow { lhs, rhs }
+        | Ast::ModShift { lhs, rhs, .. }
+        | Ast::AndOr { lhs, rhs, .. }
+        | Ast::Cmp { lhs, rhs, .. } => {
+            let lhs = Value::Number(evaluate(lhs, variable)?);
+            let rhs = Value::Number(evaluate(rhs, variable)?);
+            match access::get_op_result(ast, lhs, rhs) {
+                Value::Number(value) => Some(value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 impl Variable {

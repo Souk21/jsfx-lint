@@ -1296,7 +1296,7 @@ fn get_assignment_value(operator: &AssignmentOperator, lhs: Value, rhs: Value) -
     }
 }
 
-fn get_op_result(ast: &Ast, lhs: Value, rhs: Value) -> Value {
+pub fn get_op_result(ast: &Ast, lhs: Value, rhs: Value) -> Value {
     let operator = match ast {
         Ast::Add { .. } => BinaryOperator::Add,
         Ast::Sub { .. } => BinaryOperator::Sub,
