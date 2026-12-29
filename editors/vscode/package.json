@@ -1,0 +1,730 @@
+{
+  "name": "jsfx-lint",
+  "displayName": "jsfx-lint",
+  "description": "Syntax highlighting for JSFX (REAPER's audio plugin language), completion, go to definition, and reports issues while typing",
+  "version": "0.4.2",
+  "publisher": "souk21",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Souk21/jsfx-lint.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:jsfx",
+    "onLanguage:plaintext"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "jsfx",
+        "aliases": [
+          "JSFX"
+        ],
+        "extensions": [
+          ".jsfx",
+          ".jsfx-inc"
+        ],
+        "firstLine": "^\\s*desc:",
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "jsfx-lint.expandBlock",
+        "category": "JSFX",
+        "title": "Expand Preprocessor Block at Caret"
+      },
+      {
+        "command": "jsfx-lint.expandFile",
+        "category": "JSFX",
+        "title": "Expand Preprocessor Blocks in Entire File"
+      },
+      {
+        "command": "jsfx-lint.restart",
+        "category": "JSFX",
+        "title": "Restart Language Server"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "jsfx-lint.expandBlock",
+          "when": "editorLangId == jsfx && resourceScheme =~ /^(file|untitled)$/"
+        },
+        {
+          "command": "jsfx-lint.expandFile",
+          "when": "editorLangId == jsfx && resourceScheme =~ /^(file|untitled)$/"
+        }
+      ]
+    },
+    "grammars": [
+      {
+        "language": "jsfx",
+        "scopeName": "source.jsfx",
+        "path": "./syntaxes/jsfx.tmLanguage.json"
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "global",
+        "description": "Variable that is not local to a function"
+      },
+      {
+        "id": "slider",
+        "description": "Variable of a slider"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "jsfx",
+        "scopes": {
+          "variable": [
+            "variable.other.readwrite.jsfx"
+          ],
+          "variable.global": [
+            "variable.other.constant.jsfx"
+          ],
+          "variable.slider": [
+            "variable.language.slider.jsfx"
+          ],
+          "variable.defaultLibrary": [
+            "support.type.builtin.jsfx"
+          ],
+          "parameter": [
+            "variable.parameter.jsfx"
+          ],
+          "property": [
+            "variable.other.property.jsfx"
+          ],
+          "function": [
+            "entity.name.function.jsfx"
+          ],
+          "function.defaultLibrary": [
+            "support.type.builtin.jsfx"
+          ]
+        }
+      }
+    ],
+    "configurationDefaults": {
+      "[jsfx]": {
+        "editor.semanticHighlighting.enabled": true,
+        "editor.colorDecoratorsActivatedOn": "click"
+      },
+      "editor.semanticTokenColorCustomizations": {
+        "rules": {
+          "parameter:jsfx": {
+            "italic": true
+          }
+        },
+        "[Dark 2026]": {
+          "rules": {
+            "variable.global:jsfx": "#ff7b72"
+          }
+        },
+        "[Light 2026]": {
+          "rules": {
+            "variable.global:jsfx": "#cf222e"
+          }
+        }
+      }
+    },
+    "configuration": {
+      "title": "jsfx-lint",
+      "properties": {
+        "jsfx-lint.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path of the `jsfx-lint` binary: absolute, starting with `~/`, or a command name to look for in `PATH`. `eel_pp` must be in the same directory as the binary. If empty, the one included in the extension is used."
+        },
+        "jsfx-lint.lints": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "Severity of each lint. The name of a lint is shown next to its message. `silent` disables it.",
+          "additionalProperties": false,
+          "properties": {
+            "arg_must_be_namespace": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Argument must be a namespace (`ref`)."
+            },
+            "arg_never_read": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Argument is never read."
+            },
+            "discarded_param": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Function with no argument can also be called with one argument, which end up being discarded."
+            },
+            "duplicate_argument": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Argument appears multiple times in function definition."
+            },
+            "duplicate_modifier": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "style",
+              "markdownDescription": "Modifier is defined multiple times."
+            },
+            "empty_modifier": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "silent",
+              "markdownDescription": "Empty modifier (other than `global`) in function definition."
+            },
+            "fully_shadowed_argument": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Modifier argument is fully shadowed by function argument. Note: Function arguments that are named `this` or that start with `this.` are not reachable as they are shadowed by the `this` keyword."
+            },
+            "gfx_blit_draws_nothing": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "`gfx_blit()` is called with 1 or 2 parameters. This compiles, but draws nothing: `scale` and `rotation` are required."
+            },
+            "global_never_read": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Variable is never read. Note that a variable defined as `_` will be ignored by this lint."
+            },
+            "global_never_written": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Variable is never written. Note that a variable defined as `_` will be ignored by this lint."
+            },
+            "implicit_parens": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "style",
+              "markdownDescription": "Function definition with implicit parenthesis."
+            },
+            "implicitly_passing_zero": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Functions with one argument can be called with zero parameters, and the argument end up being 0."
+            },
+            "import_not_found": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "The import was not found."
+            },
+            "import_unreadable": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "The import was found, but it could not be read (e.g. it's not valid UTF-8, or access is denied). The rest of the code is still linted, without this import."
+            },
+            "inaccessible_global": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Accessing a variable from a function with a `global` modifier that is empty or that doesn't contain said variable."
+            },
+            "incompatible_contexts": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Function use variables or call functions with incompatible contexts."
+            },
+            "inconsistent_casing": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "style",
+              "markdownDescription": "Variable or function called with different casing thorough the file."
+            },
+            "invalid_lhs_assignment": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Left-hand side of assignment is not assignable."
+            },
+            "looks_like_slider_n": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "`sliderN` variable with `N` greater than 256 or `N` equal to 0."
+            },
+            "loop_as_r_value": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Loop used as the right-hand side of an assignment."
+            },
+            "object_access_unused": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Value accessed on a `instance`/`this`/`ref` is not accessed anywhere else."
+            },
+            "overwriting_arg": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Argument is assigned before being read."
+            },
+            "param_count": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Function is called with too many or too few parameters."
+            },
+            "parse_error": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Parser encountered an error/unexpected token."
+            },
+            "partially_shadowed_argument": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Argument present both in arg list and in modifier is partially shadowed."
+            },
+            "preprocessor_error": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "A `<? ?>` block has an error, is unterminated, or takes too long to run (e.g. an endless loop). The rest of the file is not linted, as it may depend on the generated code."
+            },
+            "read_unreadable": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Reading a non-readable variable."
+            },
+            "ref_arg_in_incompatible_modifier": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Ref args (`arg*`) are only allowed in `global` or `globals` modifier."
+            },
+            "sample_section_without_audio_io": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "@sample section without audio input/output. Code should be moved to @block section."
+            },
+            "shadowed_slider_n": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Slider that are bound to a variable can't be accessed using sliderN variables."
+            },
+            "slider_invalid_identifier": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Slider identifier is not a valid EEL2 identifier. It must start with an alphanumerical character or '_' and can only contain letters, numbers, commas and underscores."
+            },
+            "slider_labels": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Sliders with labels should have their minimum equal to 0, their step equal to 1 and their maximum equal to the number of labels."
+            },
+            "slider_out_of_range": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Slider is set to a value above its maximum or below its minimum."
+            },
+            "slider_over_max_id": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Slider defined with an id greater than 256."
+            },
+            "slider_parser": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Slider parser encountered an error. This can happen if the slider definition is malformed."
+            },
+            "slider_without_description": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Slider without a description. It will not be displayed in the default UI and will not be automatable."
+            },
+            "sprintf_params": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "`sprintf` is called with an incorrect number of arguments."
+            },
+            "string_arg_in_local_mod": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "`#strings` are not allowed in `local()` modifier."
+            },
+            "too_many_params": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Function is defined with too many parameters. Maximum is 40."
+            },
+            "unknown_function": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Function doesn't exist."
+            },
+            "unknown_option": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Option that does not exist."
+            },
+            "unknown_section": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "`@section` other than `@init`,  `@sample`, `@serialize`, `@block`, `@gfx` or `@slider`."
+            },
+            "unknown_slider": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Accessing a slider that is not defined."
+            },
+            "unnecessary_comma": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "style",
+              "markdownDescription": "Unnecessary comma in function/modifier argument list. Note: trailing commas are allowed."
+            },
+            "unnecessary_semicolon": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "style",
+              "markdownDescription": "Unnecessary semicolon(s) in function body."
+            },
+            "unreachable_code": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Code never runs, because a condition is always true or always false. Values are only followed inside a section or a function body: a variable set in `@init` is not considered constant in `@block`."
+            },
+            "unreachable_function": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "Function is unreachable because it's shadowed by `loop` or `while` keywords."
+            },
+            "unused_function": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Function is never called."
+            },
+            "unused_modifier_arg": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Modifier argument is never used."
+            },
+            "unused_slider": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Slider is never read or written to."
+            },
+            "useless_expression": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Expression doesn't have any side effects."
+            },
+            "useless_object": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Function does not need to be called on an object."
+            },
+            "useless_ref_arg": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "style",
+              "markdownDescription": "Argument does not need to be `ref`."
+            },
+            "write_to_non_writable": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Writing to a non-writable variable."
+            },
+            "wrong_context": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "warning",
+              "markdownDescription": "Variable/function used in the wrong context."
+            },
+            "wrong_section_param": {
+              "enum": [
+                "error",
+                "warning",
+                "style",
+                "silent"
+              ],
+              "default": "error",
+              "markdownDescription": "`@section` (except `@gfx`) with params.`@gfx` with more than 2 params (or only 1).`@gfx` with non-integer params."
+            }
+          }
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "node package.js"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^4.1.1"
+  }
+}

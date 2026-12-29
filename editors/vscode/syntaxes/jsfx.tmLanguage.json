@@ -1,0 +1,582 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "JSFX",
+  "scopeName": "source.jsfx",
+  "fileTypes": ["jsfx", "jsfx-inc"],
+  "patterns": [
+    { "include": "#section" },
+    { "include": "#comments" },
+    { "include": "#preprocessor" },
+    { "include": "#header-directives" },
+    { "include": "#header-ignored" }
+  ],
+  "repository": {
+
+    "header-ignored": {
+      "comment": "#preprocessor is listed first at the root level so '<?' wins the tie here.",
+      "match": "(?:(?!<\\?).)+",
+      "name": "comment.line.ignored-header.jsfx"
+    },
+
+    "header-directives": {
+      "patterns": [
+        { "include": "#header-desc" },
+        { "include": "#header-tags" },
+        { "include": "#header-config" },
+        { "include": "#header-slider" },
+        { "include": "#header-pins" },
+        { "include": "#header-filename" },
+        { "include": "#header-import" },
+        { "include": "#header-options" }
+      ]
+    },
+
+    "header-desc": {
+      "comment": "Begin/end (not match+captures) so the free-text tail can embed #preprocessor.",
+      "begin": "^(desc)(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.desc.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "header-tags": {
+      "begin": "^(tags)(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.tags.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "header-config": {
+      "begin": "^(config)(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.config.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "header-pins": {
+      "begin": "^(in_pin|out_pin)(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.pin.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "header-filename": {
+      "begin": "^(filename)(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.filename.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "header-import": {
+      "comment": "Lookahead (?=\\S), not consuming (\\S.*): a bare 'import' with only trailing whitespace must still fail to match and fall through to #header-ignored.",
+      "begin": "^(import)(\\s+)(?=\\S)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.import.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "header-slider": {
+      "comment": "#preprocessor listed first so '<?' wins the tie against the lone '<' range-bracket rule below - safe since valid range syntax never has '?' right after '<'. No other pattern in this array matches '>' (it was deliberately dropped from the '[<{}]' punctuation class below), so the nested label region's own 'begin' is the only thing that can claim it - there's no tie to break, just don't reintroduce '>' into an earlier pattern without accounting for this.",
+      "begin": "^(slider)([0-9]+)(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" },
+        "3": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.slider.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        {
+          "match": "([A-Za-z_]\\w*)(=)",
+          "captures": {
+            "1": { "name": "variable.other.jsfx" },
+            "2": { "name": "keyword.operator.assignment.jsfx" }
+          }
+        },
+        {
+          "comment": "Confirmed against ysfx_parse.cpp's slider parser (the reverse-engineered reference for REAPER's own closed-source header parsing): the '{...}' enum-value list is read with a bare 'while (*cur != \\'}\\' && *cur != \\'>\\') ++cur;' and then naively comma-split - no number/operator parsing happens on its contents at all, unlike the min/max/inc values before it. Must be listed before the '[<{}]' rule below to win the tie for '{' (leftmost-match-wins, array-order breaks ties) - '{' is deliberately left in that class too so a stray unmatched '}' with no opening '{' still falls through to it. 'end' mirrors the parser's own early-exit: an unterminated '{' (no '}') still stops at '>' via zero-width lookahead, without consuming it, so the outer range's own '>' handling still runs normally.",
+          "begin": "\\{",
+          "beginCaptures": { "0": { "name": "punctuation.definition.range.jsfx" } },
+          "end": "\\}|(?=>)",
+          "endCaptures": { "0": { "name": "punctuation.definition.range.jsfx" } },
+          "name": "meta.slider.enum-values.jsfx",
+          "patterns": [
+            { "include": "#preprocessor" },
+            { "match": ",", "name": "punctuation.separator.comma.jsfx" },
+            {
+              "comment": "The ',' delimiter must be excluded from this catch-all's char class (not just given its own earlier-listed rule above) - a tie only breaks two patterns starting at the SAME position, and without the exclusion this '+' match would start earlier (at the previous entry's first character) and win outright, swallowing every ',' inside its one greedy match before the comma rule ever got a chance to compete.",
+              "match": "(?:(?!\\}|>|<\\?|,).)+",
+              "name": "variable.other.jsfx"
+            }
+          ]
+        },
+        { "match": "[<{}]", "name": "punctuation.definition.range.jsfx" },
+        { "match": ",", "name": "punctuation.separator.comma.jsfx" },
+        { "match": "!", "name": "keyword.operator.jsfx" },
+        { "match": "\\b(log|sqr)\\b", "name": "support.constant.shaping.jsfx" },
+        {
+          "comment": "Junk: REAPER's slider parser is deliberately permissive and simply SKIPS anything between a parsed number and the next ',', '<', '>', '{' or '}' - it is not a comment and not an error, just ignored filler (e.g. 'slider1:0.25/*note*/<0,1>Gain' parses fine, the '/*note*/' is discarded). Scoped to the same literal scope as #header-ignored so it renders identically to other REAPER-ignores-this text, rather than being tokenized as live code. The start class deliberately excludes every character that can legitimately BEGIN a real token here - digits/'.'/'+'/'-' (numbers), letters/'_' (variable name, log|sqr, enum names), ',<>{}' (structure), '!', ':' (shaping separator), '=' and whitespace - so this rule can only fire on a character no other rule could have claimed; widening it would silently swallow those. The tail stops at the structural delimiters so a following range/enum/label still tokenizes normally. Must be listed BEFORE #numbers: '$' is in the start class but #numbers also matches '$pi'/'$x1F' at the same position, and strtod-based slider parsing has no idea what those are, so junk must win that tie.",
+          "match": "[^0-9A-Za-z_.,<>{}!:=+\\s-][^,<>{}]*",
+          "name": "comment.line.ignored-header.jsfx"
+        },
+        { "include": "#numbers" },
+        { "match": "[+-]", "name": "keyword.operator.arithmetic.jsfx" },
+        {
+          "comment": "Everything from the range's closing '>' to end of line is the free-text label, which must render as plain unhighlighted text - same convention as #header-filename/#header-import/#header-options' own trailing text - not continue through the code-style rules above (numbers, the arithmetic-sign rule, etc.), which would otherwise color any digit/'+'/'-'/comma-shaped text inside the label itself. A begin/end region (not a plain match consuming '>.*$' in one shot) so an embedded '<? ?>' preprocessor block inside the label - legal, since this grammar's preprocessor runs everywhere - still gets highlighted as live code via the nested #preprocessor include below, rather than being swallowed as flat plain text.",
+          "begin": ">",
+          "beginCaptures": { "0": { "name": "punctuation.definition.range.jsfx" } },
+          "end": "$",
+          "name": "meta.slider.label.jsfx",
+          "patterns": [
+            { "include": "#preprocessor" },
+            { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+          ]
+        },
+        { "match": "[A-Za-z_][A-Za-z0-9_]*", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "header-options": {
+      "begin": "^(options)(:)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "$",
+      "name": "meta.directive.options.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" },
+        { "match": "(?:(?!<\\?).)+", "name": "variable.other.jsfx" }
+      ]
+    },
+
+    "section": {
+      "begin": "^(@)(init|slider|block|sample|serialize|gfx)\\b",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.section.jsfx" },
+        "2": { "name": "keyword.control.section.jsfx" }
+      },
+      "end": "(?=^@(?:init|slider|block|sample|serialize|gfx)\\b)",
+      "name": "meta.section.jsfx",
+      "patterns": [
+        { "include": "#code" }
+      ]
+    },
+
+    "code": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#preprocessor" },
+        { "include": "#invalid-slider-directive" },
+        { "include": "#invalid-section-marker" },
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "include": "#function-definition" },
+        { "include": "#function-modifiers" },
+        { "include": "#control-keywords" },
+        { "include": "#this-namespace" },
+        { "include": "#builtin-functions" },
+        { "include": "#builtin-variables" },
+        { "include": "#function-call" },
+        { "include": "#identifiers" },
+        { "include": "#ternary" },
+        { "include": "#orphan-colon" },
+        { "include": "#invalid-dollar" },
+        { "include": "#bare-quoted-value" },
+        { "include": "#operators" },
+        { "include": "#parens" },
+        { "include": "#punctuation" }
+      ]
+    },
+
+    "parens": {
+      "comment": "Begin/end region, not flat punctuation like #punctuation's '['/']' - so a '(...)' group is a real nested scan boundary. This matters because #ternary's own 'end' has a lookahead escape on the first ';' it sees (its runaway-? protection); without depth tracking here, that lookahead would fire on a ';' that's actually inside a parenthesized multi-statement branch body (e.g. 'cond ? ( a=1; b=2; ) : ( c=3; );', a normal EEL2 idiom since EEL2 has no {} blocks) and close the ternary region before its real ':'. Nesting '(' as its own region means the outer end-lookahead is only ever tested at the paren's own depth, not inside it. Listed ahead of #punctuation in #code to win the same-start-position tie for '(' - a stray ')' with no open '(' falls through to #punctuation's own ')' fallback (same idea as #orphan-colon), so an unmatched close-paren keeps its normal punctuation color instead of going unstyled. The end also has an @section-boundary escape, same technique #ternary/#block-comment use, so a genuinely unmatched '(' (a real compile error) can't swallow the rest of the file looking for a ')' that will never come. It ALSO needs the same '?>' escape #block-comment already has (confirmed the hard way: '<? foo( ?>' with no closing ')' before the block's own '?>' swallowed the tag and broke highlighting for everything after) - without it, an unmatched '(' inside a <? ?> block eats the '?>' itself the same way an unmatched ':'-less '?' does, since neither ';' nor a column-0 @section can ever appear before reaching that '?>' if the whole thing sits on one preprocessor line.",
+      "begin": "\\(",
+      "beginCaptures": { "0": { "name": "punctuation.section.parens.begin.jsfx" } },
+      "end": "\\)|(?=^@(?:init|slider|block|sample|serialize|gfx)\\b)|(?=\\?>)",
+      "endCaptures": { "0": { "name": "punctuation.section.parens.end.jsfx" } },
+      "patterns": [
+        { "include": "#code" }
+      ]
+    },
+
+    "ternary": {
+      "comment": "Begin/end region (not a plain '?'/':' operator match) so nested '?'s recurse correctly: #ternary's own patterns include #code, which includes #ternary again, so each nested '?' opens its own region and the FIRST ':' reached always closes the innermost still-open one. A ':' with no open '?' falls through to #orphan-colon. The '(?=\\?>)' escape mirrors #block-comment's own identical alternative and exists for the same reason: a '?' opened inside a <? ?> block with no matching ':' before the block's closing '?>' would otherwise swallow that '?>' as unmatched ternary body text (confirmed the hard way with '<? x ? y = 1 ?>' - the closing tag rendered as plain code instead of the reserved-word color, and everything after it mis-highlighted too), leaving #preprocessor's own 'end' with no literal '?>' left to match since #ternary already consumed it character by character. Don't drop this alternative.",
+      "begin": "\\?",
+      "beginCaptures": { "0": { "name": "keyword.operator.ternary.jsfx" } },
+      "end": ":|(?=;)|(?=^@(?:init|slider|block|sample|serialize|gfx)\\b)|(?=\\?>)",
+      "endCaptures": { "0": { "name": "keyword.operator.ternary.jsfx" } },
+      "name": "meta.ternary.jsfx",
+      "patterns": [
+        { "include": "#code" }
+      ]
+    },
+
+    "orphan-colon": {
+      "comment": "Reached only when #ternary didn't already consume the ':' as a closing partner.",
+      "match": ":",
+      "name": "invalid.illegal.orphan-colon.jsfx"
+    },
+
+    "invalid-slider-directive": {
+      "comment": "Listed ahead of #builtin-variables/#operators in #code so it wins the same-start-position tie and claims the colon too.",
+      "match": "^(slider)([0-9]+)(:)",
+      "name": "invalid.illegal.slider-directive.jsfx"
+    },
+
+    "invalid-section-marker": {
+      "comment": "Must be listed ahead of #punctuation's stray-'@' rule to win the same-start-position tie. Never reached for a genuinely valid marker - #section's own 'end' lookahead intercepts first.",
+      "match": "^@(?!(?:init|slider|block|sample|serialize|gfx)\\b).*$",
+      "name": "invalid.illegal.section-marker.jsfx"
+    },
+
+    "comments": {
+      "comment": "Plain, unescaped '//' - safe to run to end-of-line unconditionally here, UNLIKE #preprocessor-line-comment below, because this entry is reached from #code, which is included pervasively (every section body, every #ternary/#parens region, genuinely everywhere) - not just from inside an open <? ?> block. An earlier version added a '?>'-stopping escape directly here, on the theory that it mirrors #block-comment's own escape; that broke ordinary comments in ordinary code that simply mention '?>' as prose (e.g. this very file's own explanatory comments), since the escape fired even with no enclosing <? ?> anywhere in sight. #block-comment doesn't have that problem because its own 'patterns' only ever recognizes #preprocessor inside '/* */' - never a bare, unscoped '?>' - so its escape only ever matters when a real nested <? ?> is actually present.",
+      "patterns": [
+        { "match": "//.*$", "name": "comment.line.double-slash.jsfx" },
+        { "include": "#block-comment" }
+      ]
+    },
+
+    "block-comment": {
+      "comment": "'end' has three alternatives: '*/' normally, the next @section boundary, or a lookahead for '?>' - that third one lets an unterminated '/*' opened inside a <? ?> block implicitly close at the block's '?>' instead of eating the rest of the file. Don't drop it.",
+      "begin": "/\\*",
+      "beginCaptures": { "0": { "name": "punctuation.definition.comment.begin.jsfx" } },
+      "end": "\\*/|(?=^@(?:init|slider|block|sample|serialize|gfx)\\b)|(?=\\?>)",
+      "endCaptures": { "0": { "name": "punctuation.definition.comment.end.jsfx" } },
+      "name": "comment.block.jsfx",
+      "patterns": [
+        { "include": "#preprocessor" }
+      ]
+    },
+
+    "preprocessor": {
+      "begin": "<\\?",
+      "beginCaptures": { "0": { "name": "variable.other.constant.reserved-word.jsfx" } },
+      "end": "\\?>",
+      "endCaptures": { "0": { "name": "variable.other.constant.reserved-word.jsfx" } },
+      "name": "meta.preprocessor.jsfx",
+      "patterns": [
+        { "include": "#preprocessor-line-comment" },
+        { "include": "#code" }
+      ]
+    },
+
+    "preprocessor-line-comment": {
+      "comment": "Listed directly in #preprocessor's own 'patterns', ahead of #code (whose #comments entry only ever does the plain, unescaped '//.*$' match) - so THIS variant wins the same-start-position tie for '//' at the top level of a <? ?> block specifically, without affecting '//' anywhere else. Confirmed against WDL's real preprocessor, eel_pproc.h's preprocess(): it finds a <? ?> block's closing tag with a raw 'strncmp(str,\"?>\",2)' substring scan that has zero concept of // or /* */ syntax, so '<? // note ?>' really does close right at that '?>' in real REAPER - a plain '//.*$' would swallow it as comment text and leave #preprocessor's own '\\?>' end pattern with nothing left to match. Deliberately only reachable from #preprocessor's own direct patterns, not threaded through #code's nested constructs (#ternary/#parens opened inside a preprocessor block still fall back to plain #comments internally) - a '//' inside those would need the same treatment for full accuracy, but that's an accepted, currently-untested gap given how rare a line comment nested inside a paren/ternary specifically inside a <? ?> block is in practice.",
+      "match": "//(?:(?!\\?>).)*",
+      "name": "comment.line.double-slash.jsfx"
+    },
+
+    "strings": {
+      "comment": "The two multi-digit escape patterns must come before the catch-all so e.g. \\101 or \\x41 scope as ONE escape span, not just their first digit.",
+      "begin": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.jsfx" } },
+      "end": "\"",
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.jsfx" } },
+      "name": "string.quoted.double.jsfx",
+      "patterns": [
+        { "match": "\\\\[xX][0-9A-Fa-f]+", "name": "constant.character.escape.jsfx" },
+        { "match": "\\\\[0-7]+", "name": "constant.character.escape.jsfx" },
+        { "match": "\\\\.", "name": "constant.character.escape.jsfx" },
+        {
+          "comment": "sprintf()/printf()/match() format specifiers (reaper.fm/sdk/js/strings.php): %%, a bare conversion char (%s/%d/%i/%u/%x/%X/%c/%f/%e/%E/%g/%G), or one of those with C-printf-style flags/width/precision (%.10s, %-10s, %+f, %010f) and/or match()'s width-range shorthand (%5-s, %3-5s) and/or a {varname} global-variable substitution (%{blah}d). Uppercase conversion chars double as match()'s lazy-match forms (%S, %D, ...). All of this is scoped even though a plain string can coincidentally contain the same shape without being a real format call - TextMate has no way to know which function a string literal is actually passed to. Group 1 (only present for the {varname} form) is the identifier itself, not the braces - per the SDK docs this is a REAL global variable reference ('a global variable is always used'), not part of the format-spec syntax, so it's scoped as a plain variable.other.jsfx nested inside the outer placeholder name rather than inheriting the numeric-placeholder color.",
+          "match": "%(?:%|[-+0]*\\d*(?:-\\d*)?(?:\\.\\d+)?(?:\\{([A-Za-z_#][A-Za-z0-9_.]*)\\})?[sSdDiIuUxXcCfFeEgG])",
+          "name": "constant.numeric.placeholder.jsfx",
+          "captures": {
+            "1": { "name": "variable.other.jsfx" }
+          }
+        }
+      ]
+    },
+
+    "invalid-dollar": {
+      "comment": "Reached only when none of #numbers' '$'-prefixed forms matched (hex $x, char-literal $'x', bitmask $~, $pi/$phi/$e).",
+      "match": "\\$",
+      "name": "invalid.illegal.dollar.jsfx"
+    },
+
+    "bare-quoted-value": {
+      "comment": "'end' is deliberately bounded to end-of-line ('|$) even though real EEL2 has no line boundary here and would keep scanning - don't remove the '$' alternative, it caps a runaway match through every apostrophe in later comments/lines. Opens whenever a lone \"'\" isn't already consumed by #numbers' \\$'.' pattern above.",
+      "begin": "'",
+      "beginCaptures": { "0": { "name": "punctuation.definition.character.begin.jsfx" } },
+      "end": "'|$",
+      "endCaptures": { "0": { "name": "punctuation.definition.character.end.jsfx" } },
+      "name": "constant.character.jsfx",
+      "patterns": [
+        {
+          "comment": "Still needs its own match rules (not just falling through) so a multi-char escape like \\x41/\\101 is consumed as ONE unit - otherwise e.g. \\' could be mistaken for this region's closing delimiter.",
+          "match": "\\\\[xX][0-9A-Fa-f]+|\\\\[0-7]+|\\\\.",
+          "name": "constant.character.jsfx"
+        }
+      ]
+    },
+
+    "numbers": {
+      "comment": "These patterns intentionally match a maximal run of [A-Za-z0-9_.] with no digit/letter boundary (so e.g. '1e10' is one token, not '1' + identifier 'e10') - don't 'fix' them to stop cleanly at a letter, that's mirroring real EEL2 tokenizer behavior, not a bug. The leading \\b/\\B anchors matter too: Oniguruma searches forward from the current position rather than scanning strictly left-to-right, so without them a pattern like the hex one could start matching in the middle of an unrelated identifier (e.g. inside 'foo0x1F').",
+      "patterns": [
+        {
+          "match": "(\\$[xX][0-9A-Fa-f]+)([A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.hex.jsfx" },
+            "2": { "name": "invalid.illegal.numeric-suffix.jsfx" }
+          }
+        },
+        {
+          "match": "(0[xX][0-9A-Fa-f]+)([A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.hex.jsfx" },
+            "2": { "name": "invalid.illegal.numeric-suffix.jsfx" }
+          }
+        },
+        { "match": "\\$'.'", "name": "constant.character.jsfx" },
+        { "match": "\\$~[A-Za-z0-9_.]*", "name": "constant.numeric.bitmask.jsfx" },
+        {
+          "comment": "Split into a valid-prefix/invalid-suffix capture pair, same as the hex/float/integer rules above and below - a bare \\b boundary here would just block the whole match on trailing garbage (leaving e.g. '$pix' with '$' flagged invalid.dollar and 'pix' as a plain identifier) instead of flagging the actual leftover suffix.",
+          "match": "(?i)(\\$(?:pi|phi|e))([A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.language.jsfx" },
+            "2": { "name": "invalid.illegal.numeric-suffix.jsfx" }
+          }
+        },
+        {
+          "comment": "Requires the dot immediately after the leading digit run, not merely present somewhere in the blob - e.g. '12a.34' has no valid dot-adjacent-to-digits, so it falls through to the plain-integer rule below, leaving only '12' valid.",
+          "match": "\\b([0-9]+\\.[0-9]*)([A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.float.jsfx" },
+            "2": { "name": "invalid.illegal.numeric-suffix.jsfx" }
+          }
+        },
+        {
+          "match": "\\B(\\.[0-9]+)([A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.float.jsfx" },
+            "2": { "name": "invalid.illegal.numeric-suffix.jsfx" }
+          }
+        },
+        {
+          "match": "\\b([0-9]+)([A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "constant.numeric.integer.jsfx" },
+            "2": { "name": "invalid.illegal.numeric-suffix.jsfx" }
+          }
+        }
+      ]
+    },
+
+    "control-keywords": {
+      "match": "(?i)\\b(loop|while)\\b",
+      "name": "variable.other.constant.reserved-word.jsfx"
+    },
+
+    "function-definition": {
+      "match": "(?i)\\b(function)\\b\\s+(#)?([A-Za-z_][A-Za-z0-9_.]*)",
+      "comment": "Group 2 (a leading '#') is deliberately split out and scoped invalid: real REAPER rejects a function name starting with '#' at compile time (confirmed directly - the plugin fails to compile) even though REAPER's own editor highlights it exactly like a normal function name with no visual warning. Don't re-merge this back into a single [A-Za-z_#][A-Za-z0-9_.]* capture (group 2's old shape) - that would silently make '#'-prefixed names look valid again, reintroducing the exact gap just confirmed against the real compiler.",
+      "captures": {
+        "1": { "name": "variable.other.constant.reserved-word.jsfx" },
+        "2": { "name": "invalid.illegal.function-name-hash.jsfx" },
+        "3": { "name": "entity.name.function.jsfx" }
+      }
+    },
+
+    "function-modifiers": {
+      "begin": "(?i)\\b(local|static|instance|global|globals)\\b\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "variable.other.constant.reserved-word.jsfx" },
+        "2": { "name": "punctuation.section.parens.begin.jsfx" }
+      },
+      "end": "\\)",
+      "endCaptures": { "0": { "name": "punctuation.section.parens.end.jsfx" } },
+      "name": "meta.function.modifier.jsfx",
+      "patterns": [
+        { "match": "[A-Za-z_#][A-Za-z0-9_.]*", "name": "variable.parameter.jsfx" }
+      ]
+    },
+
+    "this-namespace": {
+      "comment": "Atomic group (?>...) around each property segment prevents a failed trailing (?!\\s*\\() from backtracking into a partial match (e.g. 'this.rese' + stray 't(') - without it, 'this.reset(x)' would swallow 'reset' as a property instead of leaving it for #function-call to claim as a method call.",
+      "match": "(?i)\\b(this)\\b((?:\\.{1,2}[A-Za-z_](?>[A-Za-z0-9_]*)(?!\\s*\\())*)",
+      "captures": {
+        "1": { "name": "variable.other.constant.reserved-word.jsfx" },
+        "2": { "name": "variable.other.property.jsfx" }
+      }
+    },
+
+    "function-call": {
+      "comment": "(?<!...)/(?!...) instead of \\b: '#' isn't a \\w char, so \\b would skip it when preceded by another non-word char (e.g. a space before '#foo') - don't revert to plain \\b.",
+      "match": "(?<![A-Za-z0-9_#])([A-Za-z_#][A-Za-z0-9_.]*)(?![A-Za-z0-9_#])(?=[ \\t]*\\()",
+      "name": "entity.name.function.jsfx"
+    },
+
+    "identifiers": {
+      "comment": "Same \\b-vs-'#' issue as #function-call above - see its comment.",
+      "match": "(?<![A-Za-z0-9_#])[A-Za-z_#][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![A-Za-z0-9_#])",
+      "name": "variable.other.jsfx"
+    },
+
+    "operators": {
+      "patterns": [
+        {
+          "match": "===|!==|==|!=|<=|>=|<<|>>|&&|\\|\\|",
+          "name": "keyword.operator.comparison.jsfx"
+        },
+        {
+          "match": "\\+=|-=|\\*=|/=|%=|\\^=|\\|=|&=|~=|=",
+          "name": "keyword.operator.assignment.jsfx"
+        },
+        {
+          "match": "\\+|-|\\*|/|%|\\^|~|&|\\||!|<|>",
+          "name": "keyword.operator.arithmetic.jsfx"
+        }
+      ]
+    },
+
+    "punctuation": {
+      "patterns": [
+        {
+          "comment": "Reached only when #parens didn't already consume this ')' as a closing partner (an unmatched ')' with no open '(' before it) - same fallback idea as #orphan-colon for ':'. Whenever a #parens region IS open, its own 'end' wins the tie against this at the same position, so a normal balanced ')' is always closed by #parens, not this.",
+          "match": "\\)",
+          "name": "punctuation.section.parens.end.jsfx"
+        },
+        { "match": "\\[", "name": "punctuation.section.brackets.begin.jsfx" },
+        { "match": "\\]", "name": "punctuation.section.brackets.end.jsfx" },
+        { "match": ";", "name": "punctuation.terminator.statement.jsfx" },
+        { "match": ",", "name": "punctuation.separator.comma.jsfx" },
+        {
+          "comment": "Never reached inside strings/comments/char-literals - those are begin/end regions tried earlier in #code and win the leftmost-match.",
+          "match": "[{}]",
+          "name": "invalid.illegal.brace.jsfx"
+        },
+        {
+          "comment": "A legal, un-indented section marker is consumed by #section's begin match before #code ever sees it - anything reaching here is a stray '@'.",
+          "match": "@",
+          "name": "invalid.illegal.at.jsfx"
+        }
+      ]
+    },
+
+    "builtin-functions": {
+      "patterns": [
+        {
+          "match": "(?i)\\b(sin|cos|tan|asin|acos|atan|atan2|sqr|sqrt|pow|exp|log|log10|abs|min|max|sign|rand|floor|ceil|invsqrt)\\b",
+          "name": "support.type.builtin.math.jsfx"
+        },
+        {
+          "match": "(?i)\\b(time|time_precise)\\b",
+          "name": "support.type.builtin.time.jsfx"
+        },
+        {
+          "match": "(?i)\\b(memset|memcpy|mem_set_values|mem_get_values|mem_multiply_sum|mem_insert_shuffle|__memtop|__dbg_getstackptr|stack_push|stack_pop|stack_peek|stack_exch|freembuf)\\b",
+          "name": "support.type.builtin.memory.jsfx"
+        },
+        {
+          "match": "(?i)\\b(strlen|strcpy|strncpy|strcat|strncat|strcpy_from|strcpy_substr|strcpy_fromslider|strcmp|stricmp|strncmp|strnicmp|match|matchi|sprintf|str_getchar|str_setchar|str_setlen|str_delsub|str_insert)\\b",
+          "name": "support.type.builtin.string.jsfx"
+        },
+        {
+          "match": "(?i)\\b(file_open|file_close|file_rewind|file_avail|file_riff|file_text|file_var|file_mem|file_string)\\b",
+          "name": "support.type.builtin.file.jsfx"
+        },
+        {
+          "match": "(?i)\\b(midisend|midisend_buf|midisend_str|midisyx|midirecv|midirecv_buf|midirecv_str)\\b",
+          "name": "support.type.builtin.midi.jsfx"
+        },
+        {
+          "match": "(?i)\\b(fft|ifft|fft_real|ifft_real|fft_permute|fft_ipermute|mdct|imdct|convolve_c)\\b",
+          "name": "support.type.builtin.fft.jsfx"
+        },
+        {
+          "match": "(?i)\\b(sliderchange|slider_next_chg|slider_automate|slider_show|slider|spl)\\b",
+          "name": "support.type.builtin.slider.jsfx"
+        },
+        {
+          "match": "(?i)\\b(printf|include)\\b",
+          "name": "support.type.builtin.preprocessor.jsfx"
+        },
+        {
+          "match": "(?i)\\b(atomic_setifequal|atomic_exch|atomic_add|atomic_set|atomic_get)\\b",
+          "name": "support.type.builtin.atomic.jsfx"
+        },
+        {
+          "match": "(?i)\\b(get_host_numchan|set_host_numchan|get_pin_mapping|set_pin_mapping|get_pinmapper_flags|set_pinmapper_flags|get_host_placement|export_buffer_to_project)\\b",
+          "name": "support.type.builtin.host.jsfx"
+        },
+        {
+          "match": "(?i)\\b(gfx_set|gfx_lineto|gfx_line|gfx_rectto|gfx_rect|gfx_setpixel|gfx_getpixel|gfx_drawnumber|gfx_drawchar|gfx_drawstr|gfx_measurestr|gfx_measurechar|gfx_setfont|gfx_getfont|gfx_printf|gfx_blurto|gfx_blit|gfx_blitext|gfx_getimgdim|gfx_setimgdim|gfx_loadimg|gfx_gradrect|gfx_muladdrect|gfx_deltablit|gfx_transformblit|gfx_circle|gfx_roundrect|gfx_arc|gfx_triangle|gfx_getchar|gfx_showmenu|gfx_setcursor|gfx_getdropfile|gfx_getsyscol)\\b",
+          "name": "support.type.builtin.gfx.jsfx"
+        }
+      ]
+    },
+
+    "builtin-variables": {
+      "patterns": [
+        {
+          "match": "(?i)\\b(srate|num_ch|samplesblock|tempo|play_state|play_position|beat_position|ts_num|ts_denom|ext_noinit|ext_nodenorm|ext_tail_size|ext_gr_meter|pdc_delay|pdc_bot_ch|pdc_top_ch|pdc_midi|trigger|gmem|midi_bus|ext_midi_bus|_suppress)\\b",
+          "name": "variable.language.jsfx"
+        },
+        {
+          "match": "(?i)\\b(gfx_r|gfx_g|gfx_b|gfx_a|gfx_w|gfx_h|gfx_x|gfx_y|gfx_a2|gfx_mode|gfx_clear|gfx_dest|gfx_texth|gfx_ext_retina|gfx_ext_flags|mouse_x|mouse_y|mouse_cap|mouse_wheel|mouse_hwheel)\\b",
+          "name": "variable.language.gfx.jsfx"
+        },
+        {
+          "match": "(?i)(?<![A-Za-z0-9_#])#dbg_desc\\b",
+          "name": "variable.language.jsfx"
+        },
+        {
+          "match": "(?i)\\bspl[0-9]+\\b",
+          "name": "variable.language.channel.jsfx"
+        },
+        {
+          "match": "(?i)\\bslider[0-9]+\\b",
+          "name": "variable.language.slider.jsfx"
+        },
+        {
+          "match": "(?i)\\breg[0-9]{2}\\b",
+          "name": "variable.language.reg.jsfx"
+        }
+      ]
+    }
+  }
+}
