@@ -136,7 +136,7 @@ impl Location {
     }
 
     /// Converts a range in the raw source
-    fn raw_range_to_line_col(file: &File, range: &Range<usize>) -> LineCol {
+    pub fn raw_range_to_line_col(file: &File, range: &Range<usize>) -> LineCol {
         let (start_line, start_column) = file.raw_lines.line_and_col(&file.raw, range.start);
         let (end_line, end_column) = file.raw_lines.line_and_col(&file.raw, range.end);
         // `Line Col` columns are 1-based

@@ -15,15 +15,26 @@ pub struct Chunk {
     pub epilogue_len: usize,
 }
 
-/// Preprocess `source` and return `(processed_source, chunks)`.
-pub fn preprocess(source: &str) -> Result<(String, Vec<Chunk>), Box<dyn Error>> {
+/// Error in the code of a `<? ?>` block
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct PreprocessorError {
+    /// Byte range of the block in the raw source
+    pub block: Range<usize>,
+    pub message: String,
+}
+
+/// `(processed_source, chunks)`
+type Preprocessed = Result<(String, Vec<Chunk>), PreprocessorError>;
+
+/// Preprocesses `source`. The outer error is a failure to run `eel_pp`.
+pub fn preprocess(source: &str) -> Result<Preprocessed, Box<dyn Error>> {
     preprocess_with_timeout(source, TIMEOUT)
 }
 
 fn preprocess_with_timeout(
     source: &str,
     timeout: Duration,
-) -> Result<(String, Vec<Chunk>), Box<dyn Error>> {
+) -> Result<Preprocessed, Box<dyn Error>> {
     // This function preprocess file chunk by chunk, to be able to know the delta of each chunk.
     // Each pass pre-process from the beginning of the file to the beginning of next chunk, or EOF if it's the last chunk.
     // e.g. if there are 3 pp blocks in a file, `eel_pp` will be called 3 times.
@@ -37,12 +48,16 @@ fn preprocess_with_timeout(
         // What's between the end of the chunk and the beginning of the next chunk (or EOF)
         let epilogue = source.get(pp_range.end..to_process_end).unwrap_or_default();
         let to_process = source.get(..to_process_end).unwrap_or_default();
-        let processed = File::preprocess_str(to_process, timeout).map_err(|error| {
+        let processed = match File::run_eel_pp(to_process, timeout)? {
+            Ok(processed) => processed,
             // The previous blocks already ran successfully, so the error comes from this one
-            let before = source.get(..pp_range.start).unwrap_or_default();
-            let line = before.matches('\n').count() + 1;
-            format!("`<? ?>` block at line {line}: {error}")
-        })?;
+            Err(message) => {
+                return Ok(Err(PreprocessorError {
+                    block: pp_range.clone(),
+                    message,
+                }));
+            }
+        };
         // Will be 0 if the epilogue is longer than the processed string
         let epilogue_start_in_processed = processed.len().saturating_sub(epilogue.len());
         let found = processed.ends_with(epilogue);
@@ -65,12 +80,14 @@ fn preprocess_with_timeout(
         }
         final_pass = Some(processed);
     }
-    Ok((final_pass.unwrap_or_else(|| String::from(source)), chunks))
+    let processed = final_pass.unwrap_or_else(|| String::from(source));
+    Ok(Ok((processed, chunks)))
 }
 
+/// An unterminated block ends at the end of the source
 pub fn collect_preprocessor_ranges(source: &str) -> Vec<Range<usize>> {
     // "(?s)" makes "." match newlines
-    let regex = static_regex(r"(?s)<\?.*?\?>");
+    let regex = static_regex(r"(?s)<\?.*?(?:\?>|\z)");
     regex.find_iter(source).map(|m| m.range()).collect()
 }
 
@@ -146,7 +163,7 @@ mod tests {
         let block = r#"<? printf("c = 3;") ?>"#;
         let epilogue = "\nd = 4;";
         let source = format!("{prelude}{block}{epilogue}");
-        let (processed, chunks) = preprocess(&source).unwrap();
+        let (processed, chunks) = preprocess(&source).unwrap().unwrap();
         assert_eq!(processed, "a += 1;\nb += 2;\nc = 3;\nd = 4;");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, prelude.len());
@@ -158,7 +175,7 @@ mod tests {
     #[test]
     fn lonely_block() {
         let source = r#"<? printf("a = 1;"); ?>"#;
-        let (processed, chunks) = preprocess(source).unwrap();
+        let (processed, chunks) = preprocess(source).unwrap().unwrap();
         assert_eq!(processed, "a = 1;");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, 0);
@@ -175,7 +192,7 @@ mod tests {
         let block2 = r#"<? printf("e = 5;") ?>"#;
         let epilogue = "\nf = 6;";
         let source = format!("{prelude}{block1}{inter}{block2}{epilogue}");
-        let (processed, chunks) = preprocess(&source).unwrap();
+        let (processed, chunks) = preprocess(&source).unwrap().unwrap();
         assert_eq!(
             processed,
             "a += 1;\nb += 2;\nc = 3;\nd = 4;\ne = 5;\nf = 6;"
@@ -214,7 +231,7 @@ mod tests {
         let block = "<? _suppress = 1; ?>";
         let epilogue = "\nb = 2;";
         let source = format!("{prelude}{block}{epilogue}");
-        let (processed, chunks) = preprocess(&source).unwrap();
+        let (processed, chunks) = preprocess(&source).unwrap().unwrap();
         assert_eq!(processed, "a = 1;\n");
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, prelude.len());
@@ -231,7 +248,7 @@ mod tests {
         let block2 = "<? _suppress = 0; ?>";
         let epilogue = "\nc = 3;";
         let source = format!("{prelude}{block1}{inter}{block2}{epilogue}");
-        let (processed, chunks) = preprocess(&source).unwrap();
+        let (processed, chunks) = preprocess(&source).unwrap().unwrap();
         assert_eq!(processed, "a = 1;\n\nc = 3;");
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].raw.start, prelude.len());
@@ -257,7 +274,7 @@ mod tests {
         let epilogue = "\nc = 3;";
         let source = format!("{prelude}{block}{epilogue}");
         let expected_block = "b = 2;\n".repeat(100);
-        let (processed, chunks) = preprocess(&source).unwrap();
+        let (processed, chunks) = preprocess(&source).unwrap().unwrap();
         assert_eq!(processed, format!("{prelude}{expected_block}{epilogue}"));
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].raw.start, prelude.len());
@@ -275,18 +292,41 @@ mod tests {
             let source =
                 format!("a = 1;\n<? printf(\"b = 2;\") ?>\n<? while(1) ({code}); ?>\nc = 3;");
             let start = Instant::now();
-            let error = preprocess_with_timeout(&source, Duration::from_secs(1)).unwrap_err();
+            let error = preprocess_with_timeout(&source, Duration::from_secs(1))
+                .unwrap()
+                .unwrap_err();
             assert!(start.elapsed() < Duration::from_secs(4));
-            let error = error.to_string();
-            assert!(error.contains("line 3"), "{error}");
-            assert!(error.contains("endless loop"), "{error}");
+            assert!(source[error.block].starts_with("<? while"));
+            assert!(error.message.contains("endless loop"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn errors() {
+        for (source, block, message) in [
+            (
+                "a\n<?\n\n?>\n<? x = (; ?>\nb",
+                "<? x = (; ?>",
+                "syntax error",
+            ),
+            (
+                "<? foo(1); ?> <? y(; ?>",
+                "<? foo(1); ?>",
+                "'foo' undefined",
+            ),
+            ("<? x = 1; ?>\n<? y = 1;\n", "<? y = 1;\n", "unterminated"),
+            ("a <?", "<?", "unterminated"),
+        ] {
+            let error = preprocess(source).unwrap().unwrap_err();
+            assert_eq!(&source[error.block], block);
+            assert!(error.message.starts_with(message), "{}", error.message);
         }
     }
 
     #[test]
     fn output_larger_than_pipe_buffer() {
         let source = r#"<? loop(100000, printf("b = 2;\n")); ?>"#;
-        let (processed, _) = preprocess(source).unwrap();
+        let (processed, _) = preprocess(source).unwrap().unwrap();
         assert_eq!(processed, "b = 2;\n".repeat(100_000));
     }
 }

@@ -164,14 +164,14 @@ fn outdated_results_are_dropped() {
 }
 
 #[test]
-fn preprocessor_timeout_is_on_the_first_line() {
+fn preprocessor_timeout_is_on_the_block() {
     let client = Client::new();
     let uri = client.uri("a.jsfx");
     client.open(&uri, "desc:é😀\n<? while(1) (1;); ?>\n");
     let diagnostics = client.diagnostics(&uri, 1);
     assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics[0].message.contains("endless loop"));
-    let range = Range::new(Position::new(0, 0), Position::new(0, 8));
+    let range = Range::new(Position::new(1, 0), Position::new(1, 20));
     assert_eq!(diagnostics[0].range, range);
     client.shutdown();
 }

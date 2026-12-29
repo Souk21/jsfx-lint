@@ -242,6 +242,15 @@ mod tests {
     }
 
     #[test]
+    fn preprocessor_error() {
+        let report = report("desc:a\n@init\nfoo();\n/* é */ <? x = (; ?>\n");
+        let expected = "--> :4:9\n  |\n4 | /* é */ <? x = (; ?>\n  |         ^^^^^^^^^^^^";
+        assert!(report.contains(expected), "{report}");
+        // The rest isn't linted
+        assert!(!report.contains("foo"), "{report}");
+    }
+
+    #[test]
     fn hidden_issues_are_not_returned() {
         let has = |issues: &[Issue], kind| issues.iter().any(|issue| issue.kind == kind);
         // Silent by default

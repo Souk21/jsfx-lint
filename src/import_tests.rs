@@ -196,6 +196,21 @@ fn unreadable_import() {
     );
 }
 
+#[test]
+fn preprocessor_error_in_import() {
+    let dir = TempDir::new(&[
+        ("a.jsfx", "desc:a\nimport b.jsfx-inc\n@init\nx = 1;\n"),
+        ("b.jsfx-inc", "@init\n<? x = (; ?>\n"),
+    ]);
+    let issues = dir.lint("a.jsfx").0.into_issues();
+    let issue = issues
+        .iter()
+        .find(|issue| issue.kind == IssueKind::PreprocessorError)
+        .unwrap();
+    assert_eq!(issue.location.file.get_printable_path(), "b.jsfx-inc");
+    assert_eq!(issue.location.line_col.start_line, 1);
+}
+
 /// The disk is only used to find the files, and to read the ones that are not open
 #[test]
 fn unsaved_text() {

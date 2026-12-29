@@ -9,7 +9,7 @@ use lsp_types::request::Request;
 use lsp_types::{Position, TextDocumentIdentifier, TextDocumentPositionParams};
 
 use super::code::{find_position, split_sections};
-use crate::file::{File, PreprocessorOutput};
+use crate::file::File;
 use crate::preprocessor::{TIMEOUT, collect_preprocessor_ranges};
 
 /// Responds with the output of the `<? ?>` block at the cursor, or `null` if there is none
@@ -83,15 +83,10 @@ fn expand_file_with_timeout(source: &str, timeout: Duration) -> Result<Option<St
 }
 
 fn run_eel_pp(source: &str, timeout: Duration) -> Result<String, String> {
-    let PreprocessorOutput { processed, errors } =
-        File::run_eel_pp(source, timeout).map_err(|error| error.to_string())?;
-    match errors.trim() {
-        "" => Ok(processed),
-        errors => Err(errors.to_string()),
-    }
+    File::run_eel_pp(source, timeout).map_err(|error| error.to_string())?
 }
 
-/// Adds the line of the first block that fails. The lines in the errors of `eel_pp` are wrong after a multiline block.
+/// Adds the line of the first block that fails
 fn locate_error(source: &str, blocks: &[Range<usize>], timeout: Duration, error: String) -> String {
     let failing = blocks.iter().find_map(|block| {
         let error = run_eel_pp(source.get(..block.end)?, timeout).err()?;
@@ -102,13 +97,7 @@ fn locate_error(source: &str, blocks: &[Range<usize>], timeout: Duration, error:
     };
     let before = source.get(..block.start).unwrap_or_default();
     let line = before.matches('\n').count() + 1;
-    // "Error: 12: preprocessor: syntax error"
-    let message = error
-        .strip_prefix("Error: ")
-        .and_then(|error| error.split_once(": "))
-        .map_or(error.as_str(), |(_, message)| message);
-    let message = message.strip_prefix("preprocessor: ").unwrap_or(message);
-    format!("`<? ?>` block at line {line}: {message}")
+    format!("`<? ?>` block at line {line}: {error}")
 }
 
 #[cfg(test)]

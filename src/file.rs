@@ -1,6 +1,10 @@
 #[cfg(test)]
 use crate::{issue::IssueTracker, program::Program};
-use crate::{line_table::LineTable, preprocessor, rcsubstring::RcSubString};
+use crate::{
+    line_table::LineTable,
+    preprocessor::{self, PreprocessorError},
+    rcsubstring::RcSubString,
+};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::process::Stdio;
@@ -27,6 +31,8 @@ pub struct File {
     pub processed_lines: LineTable,
     pub is_entry: bool,
     pub pp_chunks: Vec<preprocessor::Chunk>,
+    /// If set, `processed` is the same as `raw`, and must not be parsed
+    pub pp_error: Option<PreprocessorError>,
 }
 
 /// Text of the files open in an editor, used instead of the one on disk when they are imported
@@ -47,13 +53,6 @@ impl OpenFiles {
     }
 }
 
-/// What `eel_pp` wrote to stdout and stderr
-pub struct PreprocessorOutput {
-    pub processed: String,
-    /// Empty if it succeeded. Otherwise, `processed` is empty.
-    pub errors: String,
-}
-
 pub enum FindImportRealPathResult {
     Found(String),
     NotFound,
@@ -63,7 +62,7 @@ pub enum FindImportResult {
     /// The file is the entry file, or was already imported (directly or not)
     AlreadyImported,
     NotFound,
-    /// The file exists, but reading or preprocessing it failed
+    /// The file exists, but it can't be read, or `eel_pp` can't be run
     Unreadable(Box<dyn Error>),
 }
 
@@ -94,7 +93,10 @@ impl File {
     }
 
     pub fn from_str(source: &str) -> Result<Self, Box<dyn Error>> {
-        let (processed, pp_chunks) = preprocessor::preprocess(source)?;
+        let (processed, pp_chunks, pp_error) = match preprocessor::preprocess(source)? {
+            Ok((processed, chunks)) => (processed, chunks, None),
+            Err(error) => (source.to_string(), Vec::new(), Some(error)),
+        };
         Ok(Self {
             full_path: None,
             short_path: None,
@@ -104,6 +106,7 @@ impl File {
             raw: String::from(source),
             is_entry: true,
             pp_chunks,
+            pp_error,
         })
     }
 
@@ -265,18 +268,12 @@ impl File {
             .ok_or_else(|| "eel_pp not found in the same directory as the executable".into())
     }
 
-    /// Preprocesses `source`. The errors of `eel_pp` are only printed to stderr.
-    pub fn preprocess_str(source: &str, timeout: Duration) -> Result<String, Box<dyn Error>> {
-        let PreprocessorOutput { processed, errors } = Self::run_eel_pp(source, timeout)?;
-        eprint!("{errors}");
-        Ok(processed)
-    }
-
-    /// Runs `eel_pp` on `source`. Fails if it takes longer than `timeout`, as a `<? ?>` block can contain an endless loop.
+    /// Runs `eel_pp` on `source`. The outer error is a failure to run it, and the inner one is an error in `source`.
+    /// Taking longer than `timeout` is an error in `source`, as a `<? ?>` block can contain an endless loop.
     pub fn run_eel_pp(
         source: &str,
         timeout: Duration,
-    ) -> Result<PreprocessorOutput, Box<dyn Error>> {
+    ) -> Result<Result<String, String>, Box<dyn Error>> {
         let path = Self::eel_pp_path()?;
         let mut command = std::process::Command::new(path)
             .arg("-")
@@ -317,16 +314,25 @@ impl File {
         }
         // Always wait, to not leave a zombie process
         command.wait()?;
-        let (output, errors) = output.map_err(|_| {
-            format!(
+        let Ok(output) = output else {
+            return Ok(Err(format!(
                 "the preprocessor took more than {} seconds, there may be an endless loop",
                 timeout.as_secs_f32()
-            )
-        })??;
-        Ok(PreprocessorOutput {
-            processed: String::from(str::from_utf8(&output).unwrap_or_default()),
-            errors: String::from_utf8_lossy(&errors).to_string(),
-        })
+            )));
+        };
+        let (output, errors) = output?;
+        let errors = String::from_utf8_lossy(&errors);
+        let error = errors.trim();
+        if error.is_empty() {
+            return Ok(Ok(str::from_utf8(&output).unwrap_or_default().to_string()));
+        }
+        // e.g. "Error: 12: preprocessor: syntax error". The line is wrong after a multiline block, so it's removed.
+        let message = error
+            .strip_prefix("Error: ")
+            .and_then(|error| error.split_once(": "))
+            .map_or(error, |(_, message)| message);
+        let message = message.strip_prefix("preprocessor: ").unwrap_or(message);
+        Ok(Err(message.to_string()))
     }
 
     pub fn get_printable_path(&self) -> &str {

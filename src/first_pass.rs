@@ -42,6 +42,26 @@ impl FirstPass {
         lexer_def: &LRNonStreamingLexerDef<lrlex::DefaultLexeme, u32>,
         issues: &mut IssueTracker,
     ) -> Self {
+        if let Some(error) = &file.pp_error {
+            // Without the generated code, the rest of the file would have a lot of irrelevant issues
+            let location = Location {
+                section: None,
+                file: file.clone(),
+                // The source was not processed, so this is also the position in `processed`
+                line_col: Location::raw_range_to_line_col(file, &error.block),
+            };
+            issues.add(
+                IssueKind::PreprocessorError,
+                &location,
+                format!("Preprocessor error: {}", error.message),
+            );
+            return Self {
+                metas: Vec::new(),
+                sections: IndexMap::new(),
+                files: vec![file.clone()],
+                import_paths: Vec::new(),
+            };
+        }
         let source = &file.processed;
         let (sections, first_section_pos) = parse_sections(source, file, issues, lexer_def);
         let metas = parse_metas(source, file, first_section_pos, issues);
