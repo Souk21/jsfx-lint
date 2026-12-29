@@ -7,7 +7,7 @@ use std::time::Duration;
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use lsp_types::{
     CompletionItem, Diagnostic, DiagnosticSeverity, DiagnosticTag, Location, NumberOrString,
-    Position, PublishDiagnosticsParams, Range, Url,
+    Position, PublishDiagnosticsParams, Range, Url, WorkspaceEdit,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -619,6 +619,131 @@ fn references_hover_outline_and_highlighting() {
     let expected = json!([3, 0, 8, 3, 0, 1, 0, 4, 0, 2]);
     assert_eq!(tokens["data"], expected);
     client.shutdown();
+}
+
+#[test]
+fn rename() {
+    let client = Client::new();
+    let import_text = "/* é😀 */\n@init\nfunction set() (this.a = glob = 1;);\n/* é😀 */ glob;\n<? printf(\"generated;\"); ?>\n";
+    client.save("b.jsfx-inc", import_text);
+    let uri = client.uri("a.jsfx");
+    let text = "slider1:foo=0<0,1,1>foo\nimport b.jsfx-inc\n@init\nobj.set();\nobj.a = glob;\ngenerated;\n";
+    let import = client.uri("b.jsfx-inc");
+    client.open(&uri, text);
+    client.diagnostics(&uri, 1);
+
+    let request = |method: &str, uri: &Url, line: u32, character: u32| {
+        let params = json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character},
+            "newName": "new",
+        });
+        client.send(Request::new(1.into(), method.to_string(), params));
+        client.response().response_result
+    };
+    let rename = |uri: &Url, line: u32, character: u32| {
+        let edit = request("textDocument/rename", uri, line, character).unwrap();
+        let edit: WorkspaceEdit = serde_json::from_value(edit).unwrap();
+        let mut edits: Vec<_> = edit
+            .changes
+            .unwrap()
+            .into_iter()
+            .flat_map(|(uri, edits)| edits.into_iter().map(move |edit| (uri.clone(), edit)))
+            .map(|(uri, edit)| {
+                let start = edit.range.start;
+                (uri, start.line, start.character, edit.new_text)
+            })
+            .collect();
+        edits.sort();
+        edits
+    };
+    let edit = |uri: &Url, line: u32, character: u32, text: &str| {
+        (uri.clone(), line, character, text.to_string())
+    };
+
+    let prepared = request("textDocument/prepareRename", &uri, 4, 5).unwrap();
+    let range = Range::new(Position::new(4, 4), Position::new(4, 5));
+    assert_eq!(prepared, json!({"range": range, "placeholder": "a"}));
+    let error = request("textDocument/prepareRename", &uri, 3, 5).unwrap_err();
+    assert_eq!(error.message, "Only variables can be renamed");
+
+    // The import is only on disk
+    let member = [edit(&uri, 4, 4, "new"), edit(&import, 2, 21, "new")];
+    assert_eq!(rename(&uri, 4, 4), member);
+    let global = [
+        edit(&uri, 4, 8, "new"),
+        edit(&import, 2, 25, "new"),
+        edit(&import, 3, 10, "new"),
+    ];
+    assert_eq!(rename(&uri, 4, 9), global);
+    let error = request("textDocument/rename", &uri, 5, 0).unwrap_err();
+    assert!(error.message.contains("b.jsfx-inc:5"), "{}", error.message);
+
+    // From the import, once it's open
+    client.open(&import, import_text);
+    client.diagnostics(&import, 1);
+    assert_eq!(rename(&import, 2, 21), member);
+    assert_eq!(rename(&import, 3, 11), global);
+    client.shutdown();
+}
+
+#[test]
+fn rename_with_confirmation() {
+    let rename = |capabilities: Value, new_name: &str| {
+        let client = Client::with_params(json!({"capabilities": capabilities}));
+        let uri = client.uri("a.jsfx");
+        client.open(
+            &uri,
+            "@init\nfunction set() (this.a = 1);\nfunction get() (this.a + this.b);\n",
+        );
+        client.diagnostics(&uri, 1);
+        let params = json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 1, "character": 21},
+            "newName": new_name,
+        });
+        client.send(Request::new(
+            1.into(),
+            "textDocument/rename".to_string(),
+            params,
+        ));
+        let result = client.response().response_result;
+        client.shutdown();
+        (uri, result)
+    };
+    let range =
+        |line, start| Range::new(Position::new(line, start), Position::new(line, start + 1));
+    let certain = json!({"range": range(1, 21), "newText": "new"});
+
+    let with_annotations = json!({"workspace": {"workspaceEdit": {
+        "documentChanges": true,
+        "changeAnnotationSupport": {"groupsOnLabel": true},
+    }}});
+    let (uri, edit) = rename(with_annotations.clone(), "new");
+    let id = "May be another variable: Depends on functions that are never called";
+    assert_eq!(
+        edit.unwrap(),
+        json!({
+            "documentChanges": [{
+                "textDocument": {"uri": uri, "version": null},
+                "edits": [certain, {"range": range(2, 21), "newText": "new", "annotationId": id}],
+            }],
+            "changeAnnotations": {id: {
+                "label": "May be another variable",
+                "needsConfirmation": true,
+                "description": "Depends on functions that are never called",
+            }},
+        })
+    );
+    let edit = rename(with_annotations, "b").1.unwrap();
+    let edits = edit["documentChanges"][0]["edits"].as_array().unwrap();
+    assert!(edits.iter().all(|edit| edit["annotationId"].is_string()));
+
+    // Only what is certain
+    let (uri, edit) = rename(json!({}), "new");
+    assert_eq!(edit.unwrap(), json!({"changes": {uri.as_str(): [certain]}}));
+    let error = rename(json!({}), "b").1.unwrap_err();
+    assert!(error.message.contains("may already be used"));
 }
 
 #[test]

@@ -137,7 +137,7 @@ pub struct Occurrence<'a> {
     pub name: &'a Name,
     pub code: &'a Code,
     /// The one that contains it. `None` for globals, even if they are used in a function.
-    function: Option<&'a Function>,
+    pub function: Option<&'a Function>,
 }
 
 pub struct Document<'a> {
@@ -246,6 +246,11 @@ impl<'a> Document<'a> {
         self.codes.iter().flat_map(occurrences_in)
     }
 
+    /// The ones of the document, and of the effect that imports it
+    pub fn all_sliders(&self) -> impl Iterator<Item = &Slider<'a>> {
+        self.effect_sliders.iter().chain(&self.sliders)
+    }
+
     pub fn is_builtin_variable(&self, name: &str) -> bool {
         let name = name.to_ascii_lowercase();
         self.builtins.variables.contains_key(&name)
@@ -347,7 +352,7 @@ impl<'a> Document<'a> {
         self.resolve(&call)
     }
 
-    fn occurrence_at(&self, cursor: usize) -> Option<Occurrence<'_>> {
+    pub fn occurrence_at(&self, cursor: usize) -> Option<Occurrence<'_>> {
         // Two names can touch each other (e.g. `a#b`)
         self.own_occurrences()
             .filter(|occurrence| occurrence.name.touches(cursor))

@@ -1,5 +1,5 @@
 //! Language server, over stdin and stdout. It publishes diagnostics, completes code, describes, finds and highlights symbols,
-//! describes the parameters of the call being typed, shows the value of constant variables, shows and edits colors, and fixes issues. Hover
+//! describes the parameters of the call being typed, shows the value of constant variables, shows and edits colors, renames variables, and fixes issues. Hover
 //! can also show the values of the effects that are running in REAPER, and a request recompiles them.
 //!
 //! The main thread receives messages, and forwards document changes to a worker thread, which does the linting.
@@ -23,29 +23,33 @@ use lsp_types::notification::{
 use lsp_types::request::{
     CodeActionRequest, CodeLensRequest, CodeLensResolve, ColorPresentationRequest, Completion,
     DocumentColor, DocumentSymbolRequest, GotoDefinition, HoverRequest, InlayHintRequest,
-    References, Request as _, ResolveCompletionItem, SemanticTokensFullRequest,
-    SignatureHelpRequest,
+    PrepareRenameRequest, References, Rename, Request as _, ResolveCompletionItem,
+    SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOptions, CodeActionParams, CodeLens, CodeLensOptions,
-    CodeLensParams, ColorPresentation, ColorPresentationParams, ColorProviderCapability,
-    CompletionItem, CompletionOptions, CompletionParams, DidChangeConfigurationParams,
-    DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DocumentColorParams, DocumentSymbol, DocumentSymbolParams,
-    GotoDefinitionParams, HoverParams, InlayHintParams, Location, OneOf, Position, Range,
-    ReferenceParams, SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions,
-    SemanticTokensParams, ServerCapabilities, SignatureHelp, SignatureHelpOptions,
-    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TextDocumentSyncKind,
-    Url,
+    AnnotatedTextEdit, ChangeAnnotation, CodeAction, CodeActionKind, CodeActionOptions,
+    CodeActionParams, CodeLens, CodeLensOptions, CodeLensParams, ColorPresentation,
+    ColorPresentationParams, ColorProviderCapability, CompletionItem, CompletionOptions,
+    CompletionParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
+    DidChangeWatchedFilesParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DocumentChanges, DocumentColorParams, DocumentSymbol, DocumentSymbolParams,
+    GotoDefinitionParams, HoverParams, InlayHintParams, Location, OneOf,
+    OptionalVersionedTextDocumentIdentifier, Position, PrepareRenameResponse, Range,
+    ReferenceParams, RenameOptions, RenameParams, SemanticTokens, SemanticTokensFullOptions,
+    SemanticTokensOptions, SemanticTokensParams, ServerCapabilities, SignatureHelp,
+    SignatureHelpOptions, SignatureHelpParams, TextDocumentEdit, TextDocumentIdentifier,
+    TextDocumentPositionParams, TextDocumentSyncKind, TextEdit, Url, WorkDoneProgressOptions,
+    WorkspaceEdit,
 };
 
-use crate::file::File;
+use crate::file::{File, decode};
 use crate::{IssueKind, Severity, config};
 use completion::Completer;
 use expand::{ExpandBlock, ExpandFile};
 use inlay_hints::ConstantValues;
 use live::{Live, LiveNames};
 use program_symbols::{Linked, ProgramSymbols, Programs, importers_of};
+use rename::Doubt;
 use settings::{HintSettings, HoverSettings, LensSettings};
 use symbol::{Builtins, Document, Place};
 use watcher::{ImportWatcher, watch_files};
@@ -69,6 +73,7 @@ pub(crate) mod outline;
 pub(crate) mod program_symbols;
 pub(crate) mod quick_fixes;
 pub(crate) mod references;
+pub(crate) mod rename;
 pub(crate) mod semantic_tokens;
 pub(crate) mod settings;
 pub(crate) mod signature_help;
@@ -104,6 +109,8 @@ struct Settings {
     lenses: LensSettings,
     /// Whether the client can show the references when a lens is clicked
     can_show_references: bool,
+    /// Whether the client can ask the user to confirm some edits
+    can_confirm_edits: bool,
 }
 
 /// Runs the server until the client disconnects. Nothing else can write to stdout, so errors are logged to stderr.
@@ -131,6 +138,10 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
         }),
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(OneOf::Right(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: WorkDoneProgressOptions::default(),
+        })),
         hover_provider: Some(true.into()),
         document_symbol_provider: Some(OneOf::Left(true)),
         inlay_hint_provider: Some(OneOf::Left(true)),
@@ -160,6 +171,13 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
         .pointer("/capabilities/textDocument/completion/completionItem/snippetSupport")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
+
+    let can_confirm_edits = {
+        let supports =
+            |name| params.pointer(&format!("/capabilities/workspace/workspaceEdit/{name}"));
+        supports("documentChanges").and_then(serde_json::Value::as_bool) == Some(true)
+            && supports("changeAnnotationSupport").is_some_and(|support| !support.is_null())
+    };
 
     if let Some(request) = watch_files(&params) {
         connection.sender.send(request.into())?;
@@ -199,6 +217,7 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
                 .pointer("/initializationOptions/showReferences")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            can_confirm_edits,
         },
         live,
     );
@@ -315,6 +334,16 @@ fn handle_messages(
                     }),
                     References::METHOD => respond::<References>(request, |params| {
                         Some(find_references(params, builtins, &documents, programs))
+                    }),
+                    PrepareRenameRequest::METHOD => {
+                        try_respond::<PrepareRenameRequest>(request, |params| {
+                            prepare_rename(&params, builtins, &documents, programs).map(Some)
+                        })
+                    }
+                    Rename::METHOD => try_respond::<Rename>(request, |params| {
+                        let can_confirm = settings.can_confirm_edits;
+                        rename_variable(&params, builtins, &documents, programs, can_confirm)
+                            .map(Some)
                     }),
                     CodeActionRequest::METHOD => respond::<CodeActionRequest>(request, |params| {
                         let actions = find_quick_fixes(&params, builtins, &documents, programs);
@@ -434,8 +463,19 @@ fn respond<R: lsp_types::request::Request>(
     request: Request,
     handle: impl FnOnce(R::Params) -> R::Result,
 ) -> Response {
+    try_respond::<R>(request, |params| Ok(handle(params)))
+}
+
+/// Same as `respond`, for the requests that can fail. The editor shows the error.
+fn try_respond<R: lsp_types::request::Request>(
+    request: Request,
+    handle: impl FnOnce(R::Params) -> Result<R::Result, String>,
+) -> Response {
     match serde_json::from_value(request.params) {
-        Ok(params) => Response::new_ok(request.id, handle(params)),
+        Ok(params) => match handle(params) {
+            Ok(result) => Response::new_ok(request.id, result),
+            Err(error) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, error),
+        },
         Err(error) => {
             let code = ErrorCode::InvalidParams as i32;
             Response::new_err(request.id, code, error.to_string())
@@ -624,6 +664,168 @@ fn find_references(
     find_in_contexts(&uri, text, builtins, programs, |document| {
         references::find(document, position, include_declaration)
     })
+}
+
+fn prepare_rename(
+    params: &TextDocumentPositionParams,
+    builtins: &Builtins,
+    documents: &HashMap<Url, String>,
+    programs: &LintedPrograms,
+) -> Result<PrepareRenameResponse, String> {
+    let uri = &params.text_document.uri;
+    let text = documents.get(uri).ok_or("This file is not open")?;
+    let context = first_context_of(uri, programs);
+    let linked = context.linked();
+    let document = Document::new(text, &linked, builtins);
+    let (range, placeholder) = rename::prepare(&document, params.position)?;
+    Ok(PrepareRenameResponse::RangeWithPlaceholder { range, placeholder })
+}
+
+/// Changes the document and the other files of its program, even if they are not open. Effects that are not open are not
+/// searched, so the ones that import the same files are not changed. If the client can't ask for a confirmation, only what
+/// is certain is changed.
+fn rename_variable(
+    params: &RenameParams,
+    builtins: &Builtins,
+    documents: &HashMap<Url, String>,
+    programs: &LintedPrograms,
+    can_confirm: bool,
+) -> Result<WorkspaceEdit, String> {
+    let TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri },
+        position,
+    } = &params.text_document_position;
+    let text = documents.get(uri).ok_or("This file is not open")?;
+    let mut texts: HashMap<String, Option<String>> = HashMap::new();
+    let mut changes: HashMap<Url, Vec<(TextEdit, Option<Doubt>)>> = HashMap::new();
+    for context in contexts_of(uri, programs) {
+        if context.program.is_none() {
+            return Err("This file is still being analyzed, try again".to_string());
+        }
+        let linked = context.linked();
+        let document = Document::new(text, &linked, builtins);
+        for edit in rename::rename(&document, *position, &params.new_name)? {
+            if !can_confirm {
+                match edit.doubt {
+                    None => {}
+                    Some(Doubt::OtherVariable { .. }) => continue,
+                    Some(Doubt::NameUsed) => {
+                        return Err(format!(
+                            "'{}' may already be used, in a function that is never called",
+                            edit.new_text
+                        ));
+                    }
+                }
+            }
+            let edited_uri = match edit.path() {
+                None => uri.clone(),
+                Some(path) => {
+                    let current = texts
+                        .entry(path.clone())
+                        .or_insert_with(|| current_text(path, documents));
+                    let (range, name) = edit.name();
+                    if current.as_deref().and_then(|text| text_in(text, range)) != Some(name) {
+                        return Err(format!(
+                            "'{name}' can't be renamed in {path}:{}: it's generated by a `<? ?>` block, or the file has just changed",
+                            range.start.line.saturating_add(1)
+                        ));
+                    }
+                    file_uri(path).ok_or_else(|| format!("Invalid path: {path}"))?
+                }
+            };
+            let edits = changes.entry(edited_uri).or_default();
+            let range = edit.range();
+            // The same file can be in several programs
+            match edits.iter_mut().find(|(other, _)| other.range == range) {
+                Some((_, doubt)) => {
+                    // It can be certain in only one of them
+                    if matches!(doubt, Some(Doubt::OtherVariable { .. }))
+                        || edit.doubt == Some(Doubt::NameUsed)
+                    {
+                        *doubt = edit.doubt;
+                    }
+                }
+                None => edits.push((TextEdit::new(range, edit.new_text), edit.doubt)),
+            }
+        }
+    }
+    Ok(to_workspace_edit(changes))
+}
+
+/// The client asks for a confirmation if any edit has a doubt
+fn to_workspace_edit(changes: HashMap<Url, Vec<(TextEdit, Option<Doubt>)>>) -> WorkspaceEdit {
+    if changes.values().flatten().all(|(_, doubt)| doubt.is_none()) {
+        let without_doubt = |edits: Vec<_>| edits.into_iter().map(|(edit, _)| edit).collect();
+        let changes = changes.into_iter();
+        return WorkspaceEdit::new(
+            changes
+                .map(|(uri, edits)| (uri, without_doubt(edits)))
+                .collect(),
+        );
+    }
+    let mut annotations = HashMap::new();
+    let mut annotate = |text_edit, doubt| {
+        let (label, description) = match doubt {
+            None => return OneOf::Left(text_edit),
+            Some(Doubt::OtherVariable { conflict: None }) => (
+                "May be another variable",
+                "Depends on functions that are never called".to_string(),
+            ),
+            Some(Doubt::OtherVariable {
+                conflict: Some(conflict),
+            }) => ("May be another variable, and has a conflict", conflict),
+            Some(Doubt::NameUsed) => (
+                "The new name may already be used",
+                "In functions that are never called".to_string(),
+            ),
+        };
+        let annotation_id = format!("{label}: {description}");
+        annotations.insert(
+            annotation_id.clone(),
+            ChangeAnnotation {
+                label: label.to_string(),
+                needs_confirmation: Some(true),
+                description: Some(description),
+            },
+        );
+        OneOf::Right(AnnotatedTextEdit {
+            text_edit,
+            annotation_id,
+        })
+    };
+    let document_changes = changes
+        .into_iter()
+        .map(|(uri, edits)| TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier { uri, version: None },
+            edits: edits
+                .into_iter()
+                .map(|(edit, doubt)| annotate(edit, doubt))
+                .collect(),
+        })
+        .collect();
+    WorkspaceEdit {
+        changes: None,
+        document_changes: Some(DocumentChanges::Edits(document_changes)),
+        change_annotations: Some(annotations),
+    }
+}
+
+/// Text of a file in the editor, or else on disk
+fn current_text(path: &str, documents: &HashMap<Url, String>) -> Option<String> {
+    let canonical_path = File::canonical_path(path);
+    let open = documents.iter().find(|(uri, _)| {
+        file_path(uri).is_some_and(|path| File::canonical_path(&path) == canonical_path)
+    });
+    match open {
+        Some((_, text)) => Some(text.clone()),
+        None => std::fs::read(path).ok().map(decode),
+    }
+}
+
+fn text_in(text: &str, range: Range) -> Option<&str> {
+    let (_, start) = code::find_position(text, range.start)?;
+    let (_, end) = code::find_position(text, range.end)?;
+    text.get(start..end)
 }
 
 fn find_quick_fixes(

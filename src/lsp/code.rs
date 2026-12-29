@@ -171,6 +171,8 @@ impl Name {
 pub struct Call {
     pub name: Name,
     pub param_count: usize,
+    /// The parameters that are only a name, which can be used as namespaces. `None` for the other ones.
+    pub args: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,9 +390,11 @@ impl Code {
             if is_call {
                 // Strings are parameters too
                 let after = all_tokens.partition_point(|other| other.start <= token.start);
+                let (param_count, args) = parse_args(all_tokens.get(after..).unwrap_or_default());
                 let call = Call {
                     name: Name::new(token),
-                    param_count: count_params(all_tokens.get(after..).unwrap_or_default()),
+                    param_count,
+                    args,
                 };
                 match &mut current {
                     Some((function, _)) => function.calls.push(call),
@@ -469,8 +473,20 @@ impl Code {
     }
 }
 
-/// Returns the number of parameters of a call. `tokens` start after the name of the function.
-fn count_params(tokens: &[Token]) -> usize {
+/// Returns the number of parameters of a call, and the ones that are only a name. `tokens` start after the name of the function.
+fn parse_args(tokens: &[Token]) -> (usize, Vec<Option<String>>) {
+    /// What was found in the current parameter
+    enum Arg<'a> {
+        Empty,
+        Name(&'a str),
+        Other,
+    }
+    let to_name = |arg: &Arg| match arg {
+        Arg::Name(name) => Some((*name).to_string()),
+        Arg::Empty | Arg::Other => None,
+    };
+    let mut args = Vec::new();
+    let mut arg = Arg::Empty;
     let is_comment = |token: &Token| {
         matches!(token.kind, TokenKind::CommentOrString { .. }) && token.text.starts_with('/')
     };
@@ -490,10 +506,25 @@ fn count_params(tokens: &[Token]) -> usize {
             }
         } else if token.is(b',') && depth == 1 {
             commas += 1;
+            args.push(to_name(&arg));
+            arg = Arg::Empty;
+            is_empty = false;
+            continue;
         }
         is_empty = false;
+        arg = match arg {
+            Arg::Empty if token.kind == TokenKind::Identifier => Arg::Name(token.text),
+            // `(name)` is the same as `name`
+            Arg::Empty if token.is(b'(') => Arg::Empty,
+            Arg::Name(name) if token.is(b')') => Arg::Name(name),
+            _ => Arg::Other,
+        };
     }
-    if is_empty { 0 } else { commas + 1 }
+    if is_empty {
+        return (0, args);
+    }
+    args.push(to_name(&arg));
+    (commas + 1, args)
 }
 
 /// Parses what follows the `function` keyword, which is right before `idx`. Also returns whether the body was reached.

@@ -65,7 +65,7 @@ pub enum LoadImportResult {
 
 /// The official implementation doesn't check the encoding, and some effects are in Latin-1.
 /// Invalid bytes are replaced in the same way as in most editors, so that positions are the same.
-fn decode(bytes: Vec<u8>) -> String {
+pub(crate) fn decode(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }

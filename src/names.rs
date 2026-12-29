@@ -361,6 +361,10 @@ pub struct Namespaces {
 }
 
 impl Namespaces {
+    pub const fn new(this: Option<String>, params: Vec<Option<String>>) -> Self {
+        Self { this, params }
+    }
+
     /// Only knows the full name of `namespace`
     pub fn only(namespace: Namespace, full_name: &str) -> Self {
         let full_name = Some(full_name.to_string());

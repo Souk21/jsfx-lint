@@ -12,7 +12,7 @@ use crate::lsp::settings::HintSettings;
 use crate::lsp::symbol::{Builtins, Document};
 use crate::lsp::worker::diagnostics_in;
 use crate::lsp::{
-    colors, definition, hover, inlay_hints, lenses, outline, quick_fixes, references,
+    colors, definition, hover, inlay_hints, lenses, outline, quick_fixes, references, rename,
     semantic_tokens, signature_help,
 };
 use lsp_types::{Color, Diagnostic, NumberOrString, Position, Range, Url};
@@ -115,6 +115,10 @@ fn exercise(source: &str) {
             completer.complete(source, position, &linked);
             definition::find(&document, position);
             references::find(&document, position, true);
+            let _ = rename::prepare(&document, position);
+            for new_name in ["new", "b"] {
+                let _ = rename::rename(&document, position, new_name);
+            }
             hover::hover(&document, position, None);
             hover::add_this_objects(&document, position, &mut Vec::new());
             signature_help::signature_help(&document, position);
