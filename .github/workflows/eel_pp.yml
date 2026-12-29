@@ -1,0 +1,104 @@
+# Builds the eel_pp binaries of bin/, from unmodified WDL sources. Only needed to update them. Run it from the Actions
+# tab, or with `gh workflow run eel_pp.yml`, then:
+#
+#   gh run download --name eel_pp --dir bin   # choose the run
+#   chmod +x bin/eel_pp_*                     # artifacts don't keep permissions
+name: Build eel_pp
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  WDL_COMMIT: 7e63ee35806a28d44cf02e7236a5c20ab34a5b2e
+
+jobs:
+  build:
+    name: ${{ matrix.binary }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      matrix:
+        include:
+          # Static, to run on any distribution
+          - binary: eel_pp_linux
+            os: ubuntu-latest
+            make_args: ARCH=x86_64 LFLAGS=-static ALLOW_WARNINGS=1
+
+          - binary: eel_pp_linux_arm64
+            os: ubuntu-24.04-arm
+            make_args: ARCH=aarch64 LFLAGS=-static ALLOW_WARNINGS=1
+
+          - binary: eel_pp_macos
+            os: macos-latest
+            make_args: ARCH=x86_64
+            macos_version: "10.13"
+
+          - binary: eel_pp_macos_arm64
+            os: macos-latest
+            make_args: ARCH=arm64
+            macos_version: "11.0"
+
+          - binary: eel_pp_win.exe
+            os: windows-latest
+
+    steps:
+      - name: Checkout WDL
+        uses: actions/checkout@v4
+        with:
+          repository: justinfrankel/WDL
+          ref: ${{ env.WDL_COMMIT }}
+
+      # Assembles the x86_64 code
+      - name: Install NASM
+        if: matrix.binary == 'eel_pp_linux'
+        run: sudo apt-get update && sudo apt-get install -y nasm
+
+      - name: Install NASM
+        if: matrix.binary == 'eel_pp_macos'
+        run: brew install nasm
+
+      - name: Build
+        if: runner.os != 'Windows'
+        working-directory: WDL/eel2
+        run: |
+          if [ -n "${{ matrix.macos_version }}" ]; then
+            export MACOSX_DEPLOYMENT_TARGET="${{ matrix.macos_version }}"
+          fi
+          make eel_pp NO_GFX=1 ${{ matrix.make_args }}
+          mv eel_pp "$GITHUB_WORKSPACE/${{ matrix.binary }}"
+
+      # makefile.vc has no target for eel_pp. /MT links the C runtime statically: it may not be installed.
+      - name: Build
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: WDL/eel2
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /O2 /MT /DNDEBUG /DWDL_FFT_REALSIZE=8 /DNSEEL_LOOPFUNC_SUPPORT_MAXLEN=0 eel_pp.cpp nseel-caltab.c nseel-cfunc.c nseel-compiler.c nseel-eval.c nseel-lextab.c nseel-ram.c nseel-yylex.c ..\fft.c ..\win32_utf8.c asm-nseel-x64.obj /link user32.lib gdi32.lib shell32.lib comdlg32.lib advapi32.lib /out:"%GITHUB_WORKSPACE%\${{ matrix.binary }}" || exit /b 1
+          dumpbin /nologo /dependents "%GITHUB_WORKSPACE%\${{ matrix.binary }}"
+
+      - name: Test
+        shell: bash
+        run: |
+          output=$(echo '<? x = 3; loop(3, x += sqrt(4)); printf("%g %s", x, "ok"); ?>' | "./${{ matrix.binary }}" - | tr -d '\r')
+          echo "$output"
+          [ "$output" = "9 ok" ]
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.binary }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error
+
+  merge:
+    name: Merge into one artifact
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/upload-artifact/merge@v4
+        with:
+          name: eel_pp
+          delete-merged: true

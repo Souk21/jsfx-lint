@@ -19,14 +19,28 @@ jobs:
           - build: linux
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            vscode_targets: linux-x64
+
+          - build: linux-arm
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            vscode_targets: linux-arm64
 
           - build: macos
             os: macos-latest
             target: x86_64-apple-darwin
-            
+            vscode_targets: darwin-x64
+
+          - build: macos-arm
+            os: macos-latest
+            target: aarch64-apple-darwin
+            vscode_targets: darwin-arm64
+
           - build: windows-gnu
             os: windows-latest
             target: x86_64-pc-windows-gnu
+            # Windows emulates x64 on ARM
+            vscode_targets: win32-x64 win32-arm64
 
     steps:
       - name: Checkout
@@ -41,8 +55,28 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # The other targets can be tested locally
+      - name: Test
+        if: startsWith(matrix.target, 'aarch64-')
+        run: cargo test --target ${{ matrix.target }}
+
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Before the archive, which moves the binaries
+      - name: Build VS Code extension
+        shell: bash
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          for vscode_target in ${{ matrix.vscode_targets }}; do
+            node package.js "$vscode_target" "../../target/${{ matrix.target }}/release"
+          done
 
       - name: Build archive
         shell: bash
@@ -72,3 +106,4 @@ jobs:
         with:
           files: |
             ${{ env.ASSET }}
+            editors/vscode/*.vsix
