@@ -8,7 +8,7 @@ use lsp_types::{Position, Range as LspRange};
 
 use super::code::{
     Call, Code, Function, List, ListKind, Name, SectionRange, Slider, find_position, parse_code,
-    parse_sliders, split_sections,
+    parse_sliders, split_sections, tokenize,
 };
 use super::position as lsp_position;
 use super::program_symbols::Linked;
@@ -267,6 +267,21 @@ impl<'a> Document<'a> {
         let (_, cursor) = find_position(self.source, position)?;
         let mut functions = self.codes.iter().flat_map(|code| &code.functions);
         functions.find(|function| (function.start..=function.end).contains(&cursor))
+    }
+
+    /// Range of the `this` at the cursor, if it's alone, and the function that contains it
+    pub fn this_at(&self, position: Position) -> Option<(LspRange, &Function)> {
+        let function = self.function_at(position)?;
+        let (_, cursor) = find_position(self.source, position)?;
+        let sections = self.sections.iter();
+        let section = sections
+            .rev()
+            .find(|section| section.range.start <= cursor)?;
+        let tokens = tokenize(self.source, section.range.clone());
+        let this = tokens
+            .iter()
+            .find(|token| token.is_word("this") && (token.start..=token.end()).contains(&cursor))?;
+        Some((self.to_range(this.start..this.end()), function))
     }
 
     /// Whether the name at the cursor is followed by `[`

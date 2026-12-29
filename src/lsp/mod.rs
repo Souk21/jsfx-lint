@@ -21,19 +21,20 @@ use lsp_types::notification::{
     DidOpenTextDocument, Notification as _,
 };
 use lsp_types::request::{
-    ColorPresentationRequest, Completion, DocumentColor, DocumentSymbolRequest, GotoDefinition,
-    HoverRequest, InlayHintRequest, References, Request as _, ResolveCompletionItem,
-    SemanticTokensFullRequest, SignatureHelpRequest,
+    CodeLensRequest, CodeLensResolve, ColorPresentationRequest, Completion, DocumentColor,
+    DocumentSymbolRequest, GotoDefinition, HoverRequest, InlayHintRequest, References,
+    Request as _, ResolveCompletionItem, SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::{
-    ColorPresentation, ColorPresentationParams, ColorProviderCapability, CompletionItem,
-    CompletionOptions, CompletionParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
-    DidChangeWatchedFilesParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DocumentColorParams, DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, HoverParams,
-    InlayHintParams, Location, OneOf, Position, Range, ReferenceParams, SemanticTokens,
-    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams, ServerCapabilities,
-    SignatureHelp, SignatureHelpOptions, SignatureHelpParams, TextDocumentIdentifier,
-    TextDocumentPositionParams, TextDocumentSyncKind, Url,
+    CodeLens, CodeLensOptions, CodeLensParams, ColorPresentation, ColorPresentationParams,
+    ColorProviderCapability, CompletionItem, CompletionOptions, CompletionParams,
+    DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentColorParams, DocumentSymbol,
+    DocumentSymbolParams, GotoDefinitionParams, HoverParams, InlayHintParams, Location, OneOf,
+    Position, Range, ReferenceParams, SemanticTokens, SemanticTokensFullOptions,
+    SemanticTokensOptions, SemanticTokensParams, ServerCapabilities, SignatureHelp,
+    SignatureHelpOptions, SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams,
+    TextDocumentSyncKind, Url,
 };
 
 use crate::file::File;
@@ -43,10 +44,13 @@ use expand::{ExpandBlock, ExpandFile};
 use inlay_hints::ConstantValues;
 use live::{Live, LiveNames};
 use program_symbols::{Linked, ProgramSymbols, Programs, importers_of};
+use settings::{HintSettings, HoverSettings, LensSettings};
 use symbol::{Builtins, Document, Place};
 use watcher::{ImportWatcher, watch_files};
 use worker::{DocumentRequest, Event, Refreshes, RequestKind, Worker};
 
+mod block_ends;
+mod call_hints;
 mod code;
 pub(crate) mod colors;
 pub(crate) mod completion;
@@ -54,13 +58,16 @@ pub(crate) mod definition;
 mod expand;
 pub(crate) mod hover;
 pub(crate) mod inlay_hints;
+pub(crate) mod lenses;
 mod live;
 mod live_client;
+mod magic_numbers;
 mod members;
 pub(crate) mod outline;
 pub(crate) mod program_symbols;
 pub(crate) mod references;
 pub(crate) mod semantic_tokens;
+pub(crate) mod settings;
 pub(crate) mod signature_help;
 mod snippets;
 pub(crate) mod symbol;
@@ -79,6 +86,21 @@ struct Constants {
     /// The one that was linted. Positions are wrong in any other text.
     text: String,
     values: ConstantValues,
+}
+
+/// What the worker shares with the main thread
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    programs: &'a LintedPrograms,
+    constants: &'a LintedConstants,
+}
+
+/// Settings that the main thread uses
+struct Settings {
+    hover: HoverSettings,
+    lenses: LensSettings,
+    /// Whether the client can show the references when a lens is clicked
+    can_show_references: bool,
 }
 
 /// Runs the server until the client disconnects. Nothing else can write to stdout, so errors are logged to stderr.
@@ -109,6 +131,9 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
         hover_provider: Some(true.into()),
         document_symbol_provider: Some(OneOf::Left(true)),
         inlay_hint_provider: Some(OneOf::Left(true)),
+        code_lens_provider: Some(CodeLensOptions {
+            resolve_provider: Some(true),
+        }),
         color_provider: Some(ColorProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(
             SemanticTokensOptions {
@@ -135,6 +160,7 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
     let constants = LintedConstants::default();
     let worker = Worker::new(
         load_config(params.pointer("/initializationOptions/lints")),
+        HintSettings::new(params.pointer("/initializationOptions/inlayHints")),
         connection.sender.clone(),
         supported_refreshes(&params),
         ImportWatcher::new(&params),
@@ -150,10 +176,20 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
     let result = handle_messages(
         &connection,
         events,
-        &programs,
-        &constants,
+        Shared {
+            programs: &programs,
+            constants: &constants,
+        },
         &completer,
         &builtins,
+        Settings {
+            hover: HoverSettings::new(params.pointer("/initializationOptions/hover")),
+            lenses: LensSettings::new(params.pointer("/initializationOptions/codeLens")),
+            can_show_references: params
+                .pointer("/initializationOptions/showReferences")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+        },
         live,
     );
     live_thread
@@ -166,12 +202,13 @@ fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<d
 fn handle_messages(
     connection: &Connection,
     events: Sender<Event>,
-    programs: &LintedPrograms,
-    constants: &LintedConstants,
+    shared: Shared,
     completer: &Completer,
     builtins: &Builtins,
+    mut settings: Settings,
     mut live: Live,
 ) -> Result<(), Box<dyn Error>> {
+    let programs = shared.programs;
     // Text of the open documents
     let mut documents = HashMap::new();
     for message in &connection.receiver {
@@ -235,7 +272,13 @@ fn handle_messages(
                 if request.method == HoverRequest::METHOD {
                     match serde_json::from_value(request.params) {
                         Ok(params) => hover(
-                            request.id, params, builtins, &documents, programs, constants, &live,
+                            request.id,
+                            params,
+                            builtins,
+                            &documents,
+                            shared,
+                            settings.hover,
+                            &live,
                         ),
                         Err(error) => {
                             let code = ErrorCode::InvalidParams as i32;
@@ -262,6 +305,17 @@ fn handle_messages(
                     }),
                     References::METHOD => respond::<References>(request, |params| {
                         Some(find_references(params, builtins, &documents, programs))
+                    }),
+                    CodeLensRequest::METHOD => respond::<CodeLensRequest>(request, |params| {
+                        Some(if settings.lenses.references {
+                            find_lenses(&params, builtins, &documents)
+                        } else {
+                            Vec::new()
+                        })
+                    }),
+                    CodeLensResolve::METHOD => respond::<CodeLensResolve>(request, |lens| {
+                        let can_show = settings.can_show_references;
+                        resolve_lens(lens, builtins, &documents, programs, can_show)
                     }),
                     ColorPresentationRequest::METHOD => {
                         respond::<ColorPresentationRequest>(request, |params| {
@@ -298,7 +352,14 @@ fn handle_messages(
                         Event::Closed { uri } => {
                             documents.remove(uri);
                         }
-                        Event::ConfigChanged { live_values, .. } => {
+                        Event::ConfigChanged {
+                            live_values,
+                            hover,
+                            lenses,
+                            ..
+                        } => {
+                            settings.hover = *hover;
+                            settings.lenses = *lenses;
                             live.set_enabled(live_values.as_ref());
                         }
                         Event::FilesChanged(_) | Event::Request(_) => {}
@@ -332,6 +393,7 @@ fn supported_refreshes(params: &serde_json::Value) -> Refreshes {
     let is_true = |path| params.pointer(path).and_then(serde_json::Value::as_bool) == Some(true);
     Refreshes {
         hints: is_true("/capabilities/workspace/inlayHint/refreshSupport"),
+        lenses: is_true("/capabilities/workspace/codeLens/refreshSupport"),
         // Not in the protocol, so clients have to ask for it
         colors: is_true("/initializationOptions/colorsChanged"),
     }
@@ -550,14 +612,51 @@ fn find_references(
     })
 }
 
+fn find_lenses(
+    params: &CodeLensParams,
+    builtins: &Builtins,
+    documents: &HashMap<Url, String>,
+) -> Vec<CodeLens> {
+    let uri = &params.text_document.uri;
+    documents.get(uri).map_or_else(Vec::new, |text| {
+        lenses::find(&Document::new(text, &Linked::default(), builtins), uri)
+    })
+}
+
+/// Adds the number of references. They are the same as the ones of `find_references`, without the declaration.
+fn resolve_lens(
+    mut lens: CodeLens,
+    builtins: &Builtins,
+    documents: &HashMap<Url, String>,
+    programs: &LintedPrograms,
+    can_show: bool,
+) -> CodeLens {
+    let target = lens.data.clone().map(serde_json::from_value);
+    let Some(Ok(target)) = target else {
+        return lens;
+    };
+    let target: TextDocumentPositionParams = target;
+    let uri = &target.text_document.uri;
+    if let Some(text) = documents.get(uri) {
+        let found = find_in_contexts(uri, text, builtins, programs, |document| {
+            references::find(document, target.position, false)
+        });
+        lens.command = Some(lenses::command(&target, &found, can_show));
+    }
+    lens
+}
+
 /// Responds from another thread if the values of the running effects are needed
 fn hover(
     id: RequestId,
     params: HoverParams,
     builtins: &Builtins,
     documents: &HashMap<Url, String>,
-    programs: &LintedPrograms,
-    constants: &LintedConstants,
+    Shared {
+        programs,
+        constants,
+    }: Shared,
+    settings: HoverSettings,
     live: &Live,
 ) {
     let TextDocumentPositionParams {
@@ -566,6 +665,7 @@ fn hover(
     } = params.text_document_position_params;
     let mut found = None;
     let mut live_names = LiveNames::default();
+    let mut objects = Vec::new();
     if let Some(text) = documents.get(&uri) {
         let constants = constants.lock().unwrap_or_else(PoisonError::into_inner);
         let values = constants
@@ -578,14 +678,17 @@ fn hover(
             if found.is_none() {
                 found = hover::hover(&document, position, values);
             }
-            if !live.is_enabled() {
-                if found.is_some() {
-                    break;
-                }
-                continue;
+            // They are different in each program
+            if settings.this_objects {
+                hover::add_this_objects(&document, position, &mut objects);
             }
-            live_names.add(&document, position);
+            if live.is_enabled() {
+                live_names.add(&document, position);
+            }
         }
+    }
+    if let Some(found) = &mut found {
+        hover::show_this_objects(found, &objects);
     }
     live.hover(id, found, &uri, live_names);
 }
@@ -736,6 +839,9 @@ fn to_event(notification: Notification) -> Result<Option<Event>, serde_json::Err
             let settings = params.settings.get("jsfx-lint");
             settings.map(|settings| Event::ConfigChanged {
                 lints: load_config(settings.get("lints")),
+                hints: HintSettings::new(settings.get("inlayHints")),
+                hover: HoverSettings::new(settings.get("hover")),
+                lenses: LensSettings::new(settings.get("codeLens")),
                 live_values: settings.get("liveValues").cloned(),
             })
         }

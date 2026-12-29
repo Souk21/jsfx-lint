@@ -71,6 +71,12 @@ impl ProgramSymbols {
         }
     }
 
+    pub fn has_imports(&self) -> bool {
+        self.paths
+            .keys()
+            .any(|path| Some(path) != self.entry_canonical_path.as_ref())
+    }
+
     fn contains(&self, canonical_path: &Path) -> bool {
         self.paths.contains_key(canonical_path)
     }

@@ -822,13 +822,14 @@ mod tests {
     use super::*;
     use crate::issue::IssueTracker;
     use crate::lsp::inlay_hints::inlay_hints;
+    use crate::lsp::settings::HintSettings;
 
     /// Colors of the only file of a program, with the code of their calls
     fn find(source: &str) -> Vec<(String, [f32; 4], bool)> {
         let file = Rc::new(File::from_str(source).unwrap());
         let mut issues = IssueTracker::new();
         let program = Program::from_file(&file, &mut issues);
-        let hints = inlay_hints(&program, &issues, &[file]).remove(0);
+        let hints = inlay_hints(&program, &issues, &[file], &HintSettings::default()).remove(0);
         document_colors(source, &hints.colors)
             .into_iter()
             .map(|DocumentColor { info, is_editable }| {

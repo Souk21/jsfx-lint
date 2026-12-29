@@ -666,7 +666,7 @@ fn inlay_hints() {
     let method = "textDocument/inlayHint";
     let hints = client.request(method, params(&uri, 5));
     assert_eq!(hints.as_array().unwrap().len(), 2);
-    assert_eq!(hints[0]["label"], "= 1");
+    assert_eq!(hints[0]["label"], "1");
     assert_eq!(hints[0]["position"], json!({"line": 3, "character": 5}));
     // Only in the range
     let hints = client.request(method, params(&uri, 4));
@@ -681,7 +681,7 @@ fn inlay_hints() {
     };
     assert_eq!(response.id, 2.into());
     let response = serde_json::to_value(response).unwrap();
-    assert_eq!(response["result"][0]["label"], "= 2");
+    assert_eq!(response["result"][0]["label"], "2");
 
     let unknown = client.uri("unknown.jsfx");
     assert_eq!(client.request(method, params(&unknown, 5)), json!([]));
@@ -691,6 +691,152 @@ fn inlay_hints() {
     client.diagnostics(&uri, 3);
     assert_eq!(client.request(method, params(&uri, 5)), json!([]));
 
+    client.shutdown();
+}
+
+#[test]
+fn hint_and_hover_settings() {
+    let client = Client::with_params(json!({
+        "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
+        "initializationOptions": {"inlayHints": {"parameterNames": false}, "hover": {"thisObjects": false}},
+    }));
+    let uri = client.uri("a.jsfx");
+    client.open(
+        &uri,
+        "desc:a\n@init\nfunction f(size) (this.a = size);\no.f(1);\n",
+    );
+    client.diagnostics(&uri, 1);
+    let labels = || {
+        let range =
+            json!({"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 0}});
+        let params = json!({"textDocument": {"uri": uri}, "range": range});
+        let hints = client.request("textDocument/inlayHint", params);
+        let hints = hints.as_array().unwrap().iter();
+        hints
+            .map(|hint| hint["label"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let hover = || {
+        let position = json!({"line": 2, "character": 20});
+        let params = json!({"textDocument": {"uri": uri}, "position": position});
+        let hover = client.request("textDocument/hover", params);
+        hover["contents"]["value"].as_str().unwrap().to_string()
+    };
+    assert_eq!(labels(), [""; 0]);
+    assert!(!hover().contains("`o`"));
+
+    // The defaults
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"jsfx-lint": {}}}),
+    );
+    client.server_request("workspace/inlayHint/refresh");
+    assert_eq!(labels(), ["size:"]);
+    assert!(hover().ends_with("`this` is `o`"));
+    client.shutdown();
+}
+
+/// Returns the lines and the resolved commands
+fn lenses(client: &Client, uri: &Url) -> Vec<(u64, Value)> {
+    let params = json!({"textDocument": {"uri": uri}});
+    let lenses = client.request("textDocument/codeLens", params);
+    let lenses = lenses.as_array().unwrap().iter();
+    lenses
+        .map(|lens| {
+            let lens = client.request("codeLens/resolve", lens.clone());
+            let line = lens["range"]["start"]["line"].as_u64().unwrap();
+            (line, lens["command"].clone())
+        })
+        .collect()
+}
+
+#[test]
+fn reference_lenses() {
+    let client = Client::with_params(json!({
+        "capabilities": {"workspace": {"codeLens": {"refreshSupport": true}}},
+        "initializationOptions": {"showReferences": true},
+    }));
+    // The diagnostics of the import can also change
+    let wait_for_refresh = || {
+        loop {
+            match client.receive() {
+                Message::Notification(notification) => {
+                    assert_eq!(notification.method, "textDocument/publishDiagnostics");
+                }
+                Message::Request(request) => {
+                    assert_eq!(request.method, "workspace/codeLens/refresh");
+                    return client.send(Response::new_ok(request.id, Value::Null));
+                }
+                Message::Response(_) => panic!("Expected a refresh"),
+            }
+        }
+    };
+    let titles = |uri: &Url| -> Vec<(u64, String)> {
+        let lenses = lenses(&client, uri).into_iter();
+        lenses
+            .map(|(line, command)| (line, command["title"].as_str().unwrap().to_string()))
+            .collect()
+    };
+    let import_text =
+        "@init\nfunction f() (1;);\nfunction g(a) (a);\nfunction g(a, b) (a + b);\ng(f());\n";
+    client.save("lens.jsfx-inc", import_text);
+    let import = client.uri("lens.jsfx-inc");
+    client.open(&import, import_text);
+    client.diagnostics(&import, 1);
+    let alone = [(1, "1 reference"), (2, "1 reference"), (3, "0 references")];
+    let alone = alone.map(|(line, title)| (line, title.to_string()));
+    assert_eq!(titles(&import), alone);
+
+    // Also counts the ones of the effect, once it's linted
+    let effect = client.uri("a.jsfx");
+    let effect_text = "desc:a\nimport lens.jsfx-inc\n@init\no.f();\nx = (\n";
+    client.open(&effect, effect_text);
+    client.diagnostics(&effect, 1);
+    wait_for_refresh();
+    let commands = lenses(&client, &import);
+    let range = |line: u32, start: u32| json!({"start": {"line": line, "character": start}, "end": {"line": line, "character": start + 1}});
+    let in_effect =
+        json!({"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 3}});
+    assert_eq!(
+        commands[0].1,
+        json!({
+            "title": "2 references",
+            "command": "jsfx-lint.showReferences",
+            "arguments": [
+                import,
+                {"line": 1, "character": 9},
+                [{"uri": import, "range": range(4, 2)}, {"uri": effect, "range": in_effect}],
+            ],
+        })
+    );
+    // Nothing to show
+    assert_eq!(
+        commands[2].1,
+        json!({"title": "0 references", "command": ""})
+    );
+
+    client.close(&effect);
+    client.diagnostics(&effect, None);
+    wait_for_refresh();
+    assert_eq!(titles(&import), alone);
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings": {"jsfx-lint": {"codeLens": {"references": false}}}}),
+    );
+    wait_for_refresh();
+    assert_eq!(titles(&import), []);
+    client.shutdown();
+}
+
+#[test]
+fn reference_lenses_without_command() {
+    let client = Client::new();
+    let uri = client.uri("a.jsfx");
+    client.open(&uri, "@init\nfunction f() (1;);\nf();\n");
+    client.diagnostics(&uri, 1);
+    let expected = json!({"title": "1 reference", "command": ""});
+    assert_eq!(lenses(&client, &uri), [(1, expected)]);
     client.shutdown();
 }
 
@@ -921,7 +1067,7 @@ fn hints_of_imports() {
     client.diagnostics(&a, 1);
     client.open(&import, text);
     client.diagnostics(&import, 1);
-    assert_eq!(labels(), ["= 8", "= 1", "slider1"]);
+    assert_eq!(labels(), ["8", "1", "slider1"]);
     let position = json!({"line": 1, "character": 5});
     let params = json!({"textDocument": {"uri": import}, "position": position});
     let hover = client.request("textDocument/hover", params);
@@ -931,7 +1077,7 @@ fn hints_of_imports() {
     // Only the values that are the same in both effects. The diagnostics are also the same, so they are not sent again.
     client.open(&b, &effect(2));
     client.diagnostics(&b, 1);
-    assert_eq!(labels(), ["= 8", "slider1"]);
+    assert_eq!(labels(), ["8", "slider1"]);
     client.shutdown();
 }
 
@@ -939,7 +1085,7 @@ fn hints_of_imports() {
 fn refreshes_hints_and_colors() {
     let client = Client::with_params(json!({
         "capabilities": {"workspace": {"inlayHint": {"refreshSupport": true}}},
-        "initializationOptions": {"colorsChanged": true},
+        "initializationOptions": {"colorsChanged": true, "inlayHints": {"parameterNames": false}},
     }));
     let next_refresh = || {
         let Message::Request(request) = client.receive() else {
@@ -977,7 +1123,7 @@ fn refreshes_hints_and_colors() {
     let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 0}});
     let params = json!({"textDocument": {"uri": effect}, "range": range});
     let hints = client.request("textDocument/inlayHint", params);
-    assert_eq!(hints[0]["label"], "= 1");
+    assert_eq!(hints[0]["label"], "1");
 
     // Nothing to refresh if the values are the same
     client.change(&import, 3, &import_text("1 "));

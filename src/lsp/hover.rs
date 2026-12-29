@@ -8,8 +8,12 @@ use super::code::ListKind;
 use super::completion::{builtin_doc, builtin_signature};
 use super::definition::find_global;
 use super::inlay_hints::ConstantValues;
+use super::members::objects_of;
 use super::symbol::{Document, Symbol};
 use crate::context::{Context, MaybeContext};
+
+/// More objects are only counted
+const MAX_OBJECTS: usize = 10;
 
 /// `values` are the constants of the document, if they are known
 pub fn hover(
@@ -32,6 +36,9 @@ pub fn hover(
         None => {
             if let Some((range, option)) = document.option_at(position) {
                 (range, (option.declaration(), vec![option.doc.to_string()]))
+            } else if let Some((range, _)) = document.this_at(position) {
+                let details = vec!["Object on which the function is called".to_string()];
+                (range, ("this".to_string(), details))
             } else {
                 let (range, name, signature) = document.loop_at(position)?;
                 let doc = builtin_doc(name).map(String::from);
@@ -51,6 +58,48 @@ pub fn hover(
         }),
         range: Some(range),
     })
+}
+
+/// Adds the objects that `this` refers to, if the cursor is on it or on one of its variables
+pub fn add_this_objects(document: &Document, position: Position, objects: &mut Vec<String>) {
+    let function = match document.symbol_at(position) {
+        Some((_, Symbol::Member { function, .. })) => function,
+        Some(_) => return,
+        None => match document.this_at(position) {
+            Some((_, function)) => function,
+            None => return,
+        },
+    };
+    let codes: Vec<_> = document.all_codes().collect();
+    for object in objects_of(function, &codes) {
+        if !objects
+            .iter()
+            .any(|other| other.eq_ignore_ascii_case(&object))
+        {
+            objects.push(object);
+        }
+    }
+}
+
+/// Shows what was found by `add_this_objects`
+pub fn show_this_objects(hover: &mut Hover, objects: &[String]) {
+    let HoverContents::Markup(markup) = &mut hover.contents else {
+        return;
+    };
+    if objects.is_empty() {
+        return;
+    }
+    let shown: Vec<_> = objects
+        .iter()
+        .take(MAX_OBJECTS)
+        .map(|object| format!("`{object}`"))
+        .collect();
+    markup.value.push_str("\n\n`this` is ");
+    markup.value.push_str(&shown.join(", "));
+    let hidden = objects.len() - shown.len();
+    if hidden > 0 {
+        markup.value.push_str(&format!(" and {hidden} more"));
+    }
 }
 
 /// Returns code, and paragraphs to show under it
@@ -216,6 +265,44 @@ mod tests {
         let details = ["Builtin variable", "Only available in @gfx"];
         let doc = "Destination of drawing functions";
         check_builtin("@gfx\ngfx_dest", "gfx_dest", "gfx_dest", &details, doc);
+    }
+
+    #[test]
+    fn this_objects() {
+        let objects = |source: &str, name: &str| {
+            let linked = Linked::default();
+            let builtins = Builtins::new();
+            let document = Document::new(source, &linked, &builtins);
+            let line = source.lines().position(|line| line.contains(name)).unwrap();
+            let column = source.lines().nth(line).unwrap().find(name).unwrap();
+            let position = Position::new(line.try_into().unwrap(), column.try_into().unwrap());
+            let mut objects = Vec::new();
+            super::add_this_objects(&document, position, &mut objects);
+            let mut hover = hover(&document, position, None).unwrap();
+            super::show_this_objects(&mut hover, &objects);
+            let HoverContents::Markup(markup) = hover.contents else {
+                panic!("Expected markdown");
+            };
+            let (_, details) = markup.value.rsplit_once("\n\n").unwrap();
+            details.to_string()
+        };
+        let source = "@init\nfunction f() instance(ins) (this.a; ins; g(this); par);\n\
+            function m() (this.child.f(); other = 1);\na.f(); x.y.f(); A.f(); b.m();\n";
+        let expected = "`this` is `a`, `x.y`, `b.child`";
+        assert_eq!(objects(source, "this.a"), expected);
+        assert_eq!(objects(source, "ins;"), expected);
+        assert_eq!(objects(source, "this)"), expected);
+        assert_eq!(objects(source, "other"), "Global variable");
+        // Without an object, it's the name of the function
+        assert_eq!(
+            objects("@init\nfunction f() (this.a);\nf();\n", "this.a"),
+            "`this` is `f`"
+        );
+        let unused = "@init\nfunction f() (this.a);\n";
+        assert_eq!(objects(unused, "this.a"), "Instance variable");
+        let calls: String = (0..12).map(|idx| format!("o{idx}.f();\n")).collect();
+        let many = objects(&format!("{unused}{calls}"), "this.a");
+        assert!(many.ends_with("`o9` and 2 more"), "{many}");
     }
 
     #[test]

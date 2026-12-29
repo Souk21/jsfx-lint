@@ -227,6 +227,14 @@ pub fn names_on_objects(identifier: &str, function: &Function, codes: &[&Code]) 
     names
 }
 
+/// Full names of `this` in `function`, on each object on which it's called, without duplicates
+pub fn objects_of(function: &Function, codes: &[&Code]) -> Vec<String> {
+    let names = names_on_objects("this._", function, codes).into_iter();
+    names
+        .filter_map(|name| Some(name.strip_suffix("._")?.to_string()))
+        .collect()
+}
+
 /// Finds where `this.member` is assigned from outside of `function`, on the objects on which it's called
 /// (e.g. `obj.member = 1`)
 pub fn assignments_on_objects<'a>(

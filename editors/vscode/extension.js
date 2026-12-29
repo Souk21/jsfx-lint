@@ -9,6 +9,10 @@ const { LiveViews } = require("./live_views");
 
 const PATH_SETTING = "jsfx-lint.path";
 const LINTS_SETTING = "jsfx-lint.lints";
+/** Groups of settings */
+const INLAY_HINTS_SETTING = "jsfx-lint.inlayHints";
+const HOVER_SETTING = "jsfx-lint.hover";
+const CODE_LENS_SETTING = "jsfx-lint.codeLens";
 /** Start of a section. Unlike `desc:`, it's unlikely in other kinds of files, and also in the ones to import. */
 const SECTION = /^@(init|slider|block|sample|serialize|gfx)\b/m;
 /** Scheme of the read-only documents that show the output of the preprocessor */
@@ -90,6 +94,9 @@ exports.activate = (context) => {
       }
       if (
         event.affectsConfiguration(LINTS_SETTING) ||
+        event.affectsConfiguration(INLAY_HINTS_SETTING) ||
+        event.affectsConfiguration(HOVER_SETTING) ||
+        event.affectsConfiguration(CODE_LENS_SETTING) ||
         event.affectsConfiguration(LIVE_VALUES_SETTING)
       ) {
         enqueue(sendSettings);
@@ -121,6 +128,8 @@ exports.activate = (context) => {
     vscode.commands.registerCommand("jsfx-lint.expandBlock", () => expand(true)),
     vscode.commands.registerCommand("jsfx-lint.expandFile", () => expand(false)),
     vscode.commands.registerCommand("jsfx-lint.restart", restart),
+    // Not in the command palette, as it's only for the lenses of the server
+    vscode.commands.registerCommand("jsfx-lint.showReferences", showReferences),
   );
   vscode.workspace.textDocuments.forEach(onOpen);
   liveStatus.refresh();
@@ -188,8 +197,9 @@ async function start() {
         { scheme: "file", language: "jsfx" },
         { scheme: "untitled", language: "jsfx" },
       ],
-      // The protocol can't refresh colors, so this asks the server for its own notification
-      initializationOptions: { colorsChanged: true, ...settings() },
+      // The protocol can't refresh colors, so this asks the server for its own notification. It also has no command to show
+      // references.
+      initializationOptions: { colorsChanged: true, showReferences: true, ...settings() },
       // Don't retry, and don't show a message as `start` does
       initializationFailedHandler: () => false,
       middleware: {
@@ -233,6 +243,20 @@ async function completeWithParameterHints(document, position, context, token, ne
     }
   }
   return result;
+}
+
+/** Opens the list of references of a function, when the text above it is clicked */
+function showReferences(uri, position, locations) {
+  const converter = client?.protocol2CodeConverter;
+  if (!converter) {
+    return;
+  }
+  return vscode.commands.executeCommand(
+    "editor.action.showReferences",
+    converter.asUri(uri),
+    converter.asPosition(position),
+    locations.map(converter.asLocation),
+  );
 }
 
 async function stop() {
@@ -400,6 +424,9 @@ function settings() {
   return {
     // Only the severities that are not the default ones
     lints: configuration.get(LINTS_SETTING),
+    inlayHints: configuration.get(INLAY_HINTS_SETTING),
+    hover: configuration.get(HOVER_SETTING),
+    codeLens: configuration.get(CODE_LENS_SETTING),
     liveValues: configuration.get(LIVE_VALUES_SETTING),
   };
 }

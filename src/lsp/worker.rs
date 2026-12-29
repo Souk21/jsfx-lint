@@ -12,7 +12,7 @@ use crossbeam_channel::Sender;
 use indexmap::IndexSet;
 use lsp_server::{Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
-use lsp_types::request::{InlayHintRefreshRequest, Request as _};
+use lsp_types::request::{CodeLensRefresh, InlayHintRefreshRequest, Request as _};
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, DiagnosticTag, FileChangeType, FileEvent, InlayHint,
     NumberOrString, PublishDiagnosticsParams, Range, TextDocumentIdentifier, Url,
@@ -21,6 +21,7 @@ use lsp_types::{
 use super::colors::{DocumentColor, document_colors};
 use super::inlay_hints::{self, Hints};
 use super::program_symbols::{ProgramSymbols, importers_of};
+use super::settings::{HintSettings, HoverSettings, LensSettings};
 use super::watcher::ImportWatcher;
 use super::{Constants, LintedConstants, LintedPrograms, file_path, position, to_lsp_range};
 use crate::file::{File, OpenFiles};
@@ -40,6 +41,7 @@ const COLORS_CHANGED: &str = "jsfx-lint/colorsChanged";
 pub struct Refreshes {
     pub hints: bool,
     pub colors: bool,
+    pub lenses: bool,
 }
 
 pub enum Event {
@@ -55,6 +57,11 @@ pub enum Event {
     ConfigChanged {
         /// Severity of the lints
         lints: HashMap<IssueKind, Severity>,
+        hints: HintSettings,
+        /// For the main thread
+        hover: HoverSettings,
+        /// For the main thread
+        lenses: LensSettings,
         /// The setting that shows the values of the running effects, for the main thread
         live_values: Option<serde_json::Value>,
     },
@@ -198,6 +205,7 @@ fn lowercase(name: &OsStr) -> String {
 
 pub struct Worker {
     config: HashMap<IssueKind, Severity>,
+    hint_settings: HintSettings,
     client: Sender<Message>,
     refreshes: Refreshes,
     /// `None` if the client can't watch files
@@ -213,6 +221,8 @@ pub struct Worker {
     last_event: Instant,
     /// Whether the reports of the documents may have changed
     are_reports_outdated: bool,
+    /// Whether the references of a document may have changed because of another file, or of the settings
+    are_lenses_outdated: bool,
     /// Shared with the main thread, to answer requests
     programs: LintedPrograms,
     /// Shared with the main thread, for hover
@@ -222,6 +232,7 @@ pub struct Worker {
 impl Worker {
     pub fn new(
         config: HashMap<IssueKind, Severity>,
+        hint_settings: HintSettings,
         client: Sender<Message>,
         refreshes: Refreshes,
         watcher: Option<ImportWatcher>,
@@ -230,6 +241,7 @@ impl Worker {
     ) -> Self {
         Self {
             config,
+            hint_settings,
             client,
             refreshes,
             watcher,
@@ -239,6 +251,7 @@ impl Worker {
             requests: Vec::new(),
             last_event: Instant::now(),
             are_reports_outdated: false,
+            are_lenses_outdated: false,
             programs,
             constants,
         }
@@ -261,6 +274,9 @@ impl Worker {
                 self.publish_reports();
                 self.watch_imports();
             }
+            if self.pending.is_empty() && std::mem::take(&mut self.are_lenses_outdated) {
+                self.refresh_lenses();
+            }
             self.answer_requests();
         }
     }
@@ -272,11 +288,13 @@ impl Worker {
                 self.requests.push(request);
                 return;
             }
-            Event::ConfigChanged { lints, .. } => {
-                if self.config == lints {
+            Event::ConfigChanged { lints, hints, .. } => {
+                self.are_lenses_outdated = true;
+                if self.config == lints && self.hint_settings == hints {
                     return;
                 }
                 self.config = lints;
+                self.hint_settings = hints;
                 self.last_event = Instant::now();
                 self.pending.extend(self.documents.keys().cloned());
                 return;
@@ -302,6 +320,7 @@ impl Worker {
             Event::Closed { uri } => {
                 let document = self.documents.remove(&uri);
                 self.pending.shift_remove(&uri);
+                self.are_lenses_outdated |= self.has_imports(&uri);
                 lock(&self.programs).remove(&uri);
                 lock(&self.constants).remove(&uri);
                 self.publish(uri.clone(), None, Vec::new());
@@ -373,11 +392,14 @@ impl Worker {
             return;
         }
         self.are_reports_outdated = true;
+        let had_imports = self.has_imports(&uri);
         // The panic message is already logged to stderr by the default panic hook
         let result = catch_unwind(AssertUnwindSafe(|| self.lint(&uri)));
         if result.is_err() {
             eprintln!("The linter panicked on {uri}");
         }
+        // Otherwise, the references are only in the document, and the editor requests them when it changes
+        self.are_lenses_outdated |= had_imports || self.has_imports(&uri);
         // Before handling the other events, as they need the new dependencies
         if let Some(document) = self.documents.get_mut(&uri) {
             document.linted = result.ok();
@@ -386,6 +408,13 @@ impl Worker {
         while let Ok(event) = events.try_recv() {
             self.handle_event(event);
         }
+    }
+
+    fn has_imports(&self, uri: &Url) -> bool {
+        let programs = lock(&self.programs);
+        programs
+            .get(uri)
+            .is_some_and(|program| program.has_imports())
     }
 
     /// Publishes the reports that changed, if they are up to date
@@ -474,11 +503,21 @@ impl Worker {
         have_hints_changed
     }
 
-    /// Asks the client to request the hints of all the documents again. There is no way to only ask for one.
     fn refresh_hints(&mut self) {
+        self.send_refresh(InlayHintRefreshRequest::METHOD);
+    }
+
+    fn refresh_lenses(&mut self) {
+        if self.refreshes.lenses {
+            self.send_refresh(CodeLensRefresh::METHOD);
+        }
+    }
+
+    /// Asks the client to send its requests about all the documents again. There is no way to only ask for one.
+    fn send_refresh(&mut self, method: &str) {
         self.request_count += 1;
-        let id = format!("refresh-hints-{}", self.request_count).into();
-        let request = Request::new(id, InlayHintRefreshRequest::METHOD.to_string(), ());
+        let id = format!("refresh-{}", self.request_count).into();
+        let request = Request::new(id, method.to_string(), ());
         // This fails if the client disconnected. `run` will return soon.
         let _ = self.client.send(request.into());
     }
@@ -564,7 +603,7 @@ impl Worker {
                 is_open.then(|| (Some(path), file.clone()))
             })
             .unzip();
-        let hints = inlay_hints::inlay_hints(&program, &issues, &files);
+        let hints = inlay_hints::inlay_hints(&program, &issues, &files, &self.hint_settings);
         let issues = program.lint(issues);
         let mut linted = Linted {
             dependencies,

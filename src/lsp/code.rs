@@ -491,7 +491,7 @@ fn count_params(tokens: &[Token]) -> usize {
 }
 
 /// Parses what follows the `function` keyword, which is right before `idx`. Also returns whether the body was reached.
-fn parse_header(tokens: &[&Token], idx: &mut usize) -> (Function, bool) {
+pub fn parse_header(tokens: &[&Token], idx: &mut usize) -> (Function, bool) {
     let start = idx
         .checked_sub(1)
         .and_then(|idx| tokens.get(idx))

@@ -358,6 +358,46 @@
                     "scope": "machine",
                     "markdownDescription": "When a file is saved, recompile the effects that use it in REAPER, like the IDE of REAPER does. This can reset their variables. Auto save is ignored. It only works if `#jsfx-lint.liveValues#` is on."
                 },
+                "jsfx-lint.inlayHints.constants": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the value of the variables that never change, where they are read."
+                },
+                "jsfx-lint.inlayHints.sliders": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show `sliderN` next to the variables of the sliders."
+                },
+                "jsfx-lint.inlayHints.pins": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the names of the channels next to `splN`, from `in_pin:` and `out_pin:`."
+                },
+                "jsfx-lint.inlayHints.magicNumbers": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the meaning of some numbers, such as `L. Click` for `mouse_cap & 1`."
+                },
+                "jsfx-lint.inlayHints.parameterNames": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the names of the parameters in calls."
+                },
+                "jsfx-lint.inlayHints.blockEnds": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the start of long blocks at their end, such as the name of the function."
+                },
+                "jsfx-lint.codeLens.references": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the number of references above each function."
+                },
+                "jsfx-lint.hover.thisObjects": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show which objects `this` refers to on hover."
+                },
                 "jsfx-lint.lints": {
                     "type": "object",
                     "default": {},

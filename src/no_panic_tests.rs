@@ -8,11 +8,13 @@ use crate::file::File;
 use crate::issue::write_report;
 use crate::lsp::completion::Completer;
 use crate::lsp::program_symbols::Linked;
+use crate::lsp::settings::HintSettings;
 use crate::lsp::symbol::{Builtins, Document};
 use crate::lsp::{
-    colors, definition, hover, inlay_hints, outline, references, semantic_tokens, signature_help,
+    colors, definition, hover, inlay_hints, lenses, outline, references, semantic_tokens,
+    signature_help,
 };
-use lsp_types::{Color, Position, Range};
+use lsp_types::{Color, Position, Range, Url};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -76,7 +78,9 @@ const SNIPPETS: [&str; 46] = [
 
 fn exercise(source: &str) {
     let (program, issues) = File::lint_with_default_config(source);
-    for hints in inlay_hints::inlay_hints(&program, &issues, &program.files) {
+    for hints in
+        inlay_hints::inlay_hints(&program, &issues, &program.files, &HintSettings::default())
+    {
         colors::document_colors(source, &hints.colors);
     }
     let _ = write_report(&issues.into_issues(), &mut std::io::sink());
@@ -85,6 +89,7 @@ fn exercise(source: &str) {
     let linked = Linked::default();
     let document = Document::new(source, &linked, &builtins);
     outline::outline(&document);
+    lenses::find(&document, &Url::parse("untitled:a").unwrap());
     semantic_tokens::semantic_tokens(&document);
     for (line_idx, line) in source.split('\n').enumerate() {
         for column in [0, line.len() / 2, line.len()] {
@@ -96,6 +101,7 @@ fn exercise(source: &str) {
             definition::find(&document, position);
             references::find(&document, position, true);
             hover::hover(&document, position, None);
+            hover::add_this_objects(&document, position, &mut Vec::new());
             signature_help::signature_help(&document, position);
             definition::import_at(source, position);
             let color = Color {
