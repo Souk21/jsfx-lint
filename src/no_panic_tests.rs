@@ -216,6 +216,7 @@ fn known_crashes() {
         "desc:a\n@init\nx=1;\n@inité\ny=2;\n",
         "desc:a\n@init\nx = 1;\n@sample\ny = (1",
         "@init\na<? printf(\"bc\") ?>;\nx = 1;",
+        "@init\nfunction f(\n[);\nfunction g() ) ( é;\n}\"",
         &format!("@init\nfoo(\"{}\"); a.b(1);", "é".repeat(100)),
         &format!("@init\n{} = 1;", "a".repeat(20_000)),
     ];

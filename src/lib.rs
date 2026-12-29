@@ -57,6 +57,7 @@ mod grammar;
 mod import_tests;
 pub mod issue;
 mod iterators;
+mod lexer;
 mod line_table;
 mod lints;
 mod located_ast;

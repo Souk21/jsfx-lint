@@ -9,13 +9,14 @@ use lsp_types::{
 };
 
 use super::code::{
-    Code, Function, ListKind, Token, TokenKind, find_position, is_word_byte, parse_code,
-    parse_sliders, split_sections,
+    Code, Function, ListKind, Token, TokenKind, find_position, parse_code, parse_sliders,
+    split_sections,
 };
 use super::program_symbols::Linked;
 use super::snippets::{Snippet, Snippets};
 use crate::context::MaybeContext;
 use crate::functions::Fun;
+use crate::lexer::is_word_byte;
 use crate::options::{option_names_in_metas, strip_options_prefix};
 use crate::variables::BuiltinVar;
 use crate::{

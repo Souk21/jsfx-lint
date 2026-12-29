@@ -107,7 +107,8 @@ pub enum Ast {
     },
     Compound {
         expressions: Vec<LocatedAst>,
-        extra_semicolon: Option<(usize, Location)>,
+        /// Only at the top level: semicolons that don't end a statement
+        extra_semicolons: Vec<Location>,
     },
     While {
         condition: Option<Box<LocatedAst>>,

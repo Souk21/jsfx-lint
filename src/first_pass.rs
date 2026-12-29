@@ -1,10 +1,9 @@
 use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
 use indexmap::IndexMap;
-use lrlex::LRNonStreamingLexerDef;
 
 use crate::{
-    File, IssueKind, RcSubString, grammar,
+    File, IssueKind, RcSubString,
     issue::IssueTracker,
     location::{LineCol, Location},
     meta::parse_metas,
@@ -56,11 +55,7 @@ impl FirstPass {
             section.print_ast(0);
         }
     }
-    fn new(
-        file: &Rc<File>,
-        lexer_def: &LRNonStreamingLexerDef<lrlex::DefaultLexeme, u32>,
-        issues: &mut IssueTracker,
-    ) -> Self {
+    fn new(file: &Rc<File>, issues: &mut IssueTracker) -> Self {
         if let Some(error) = &file.pp_error {
             // Without the generated code, the rest of the file would have a lot of irrelevant issues
             let location = Location {
@@ -82,7 +77,7 @@ impl FirstPass {
             };
         }
         let source = &file.processed;
-        let sections = parse_sections(source, file, issues, lexer_def);
+        let sections = parse_sections(source, file, issues);
         let metas = parse_metas(source, file, issues);
         Self {
             metas,
@@ -124,8 +119,7 @@ impl FirstPass {
         loaded: &mut LoadedFiles,
         is_import: bool,
     ) -> Self {
-        let lexer_def = grammar::lexerdef();
-        let mut first_pass = Self::new(file, &lexer_def, issues);
+        let mut first_pass = Self::new(file, issues);
         first_pass.follow_imports(file, issues, open_files, loaded, is_import);
         first_pass
     }
@@ -339,7 +333,6 @@ fn parse_sections(
     source: &RcSubString,
     file: &Rc<File>,
     issues: &mut IssueTracker,
-    lexer_def: &LRNonStreamingLexerDef<lrlex::DefaultLexeme, u32>,
 ) -> IndexMap<&'static str, Section> {
     let mut sections = IndexMap::new();
 
@@ -381,7 +374,7 @@ fn parse_sections(
                 line_pos: line_idx,
             };
             let section = sections.entry(kind).or_insert_with(|| Section::new(kind));
-            chunk.parse(lexer_def, section.kind, issues);
+            chunk.parse(section.kind, issues);
             section.chunks.push(chunk);
             char_pos += line_len;
             continue;

@@ -8,6 +8,7 @@ use lsp_types::{Position, Range as LspRange};
 use super::to_lsp_range;
 use crate::first_pass::section_kind;
 use crate::iterators::lines::Lines;
+use crate::lexer::is_word_byte;
 use crate::line_table::LineTable;
 use crate::location::{LineCol, Location};
 use crate::names::{Declarations, DeclaredAs, Resolution, is_same_or_child, resolve_variable};
@@ -49,7 +50,7 @@ impl Token<'_> {
     }
 }
 
-/// Follows `eel2.l`, except that strings that are not closed end with their line
+/// Simpler than `lexer.rs`: comments are kept, and operators like `+=` are split
 pub fn tokenize(source: &str, range: Range<usize>) -> Vec<Token<'_>> {
     let source = source.get(..range.end).unwrap_or_default();
     let bytes = source.as_bytes();
@@ -112,10 +113,6 @@ pub fn tokenize(source: &str, range: Range<usize>) -> Vec<Token<'_>> {
         start = end;
     }
     tokens
-}
-
-pub const fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.'
 }
 
 /// Returns `None` if the string that starts at `start` is not closed

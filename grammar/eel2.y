@@ -2,6 +2,7 @@
 %token TOKEN_LTE TOKEN_GTE TOKEN_EQ TOKEN_EQ_EXACT TOKEN_NE TOKEN_NE_EXACT TOKEN_LOGICAL_AND TOKEN_LOGICAL_OR
 %token TOKEN_ADD_OP TOKEN_SUB_OP TOKEN_MOD_OP TOKEN_OR_OP TOKEN_AND_OP TOKEN_XOR_OP TOKEN_DIV_OP TOKEN_MUL_OP TOKEN_POW_OP
 %token STRING_LITERAL STRING_IDENTIFIER
+%token FUNCTION MODIFIER
 %expect 75
 %parse-param parser_param: &crate::parser::ParserParam
 %start program
@@ -25,7 +26,7 @@ string_id -> Result<LocatedAst, ParseError>:
 char_literal -> Result<LocatedAst, ParseError>:
     "CHAR_LITERAL" {
         let str = span(&$1?.span(), parser_param);
-        let str = str.substr(1 .. str.len() - 1);
+        let str = unquote(&str);
         Ok(LocatedAst{
             location: span_to_location($1?.span(), parser_param),
             ast: Ast::CharLit(str),
@@ -51,7 +52,7 @@ More_params -> Result<Vec<LocatedAst>, ParseError>:
 string -> Result<LocatedAst, ParseError>:
     STRING_LITERAL {
         let str = span(&$1?.span(), parser_param);
-        let str = str.substr(1 .. str.len() - 1);
+        let str = unquote(&str);
         Ok(LocatedAst {
             ast: Ast::String {
                 value: str,
@@ -62,7 +63,7 @@ string -> Result<LocatedAst, ParseError>:
     }
     | STRING_LITERAL string {
         let str = span(&$1?.span(), parser_param);
-        let str = str.substr(1 .. str.len() - 1);
+        let str = unquote(&str);
         Ok(LocatedAst {
             ast: Ast::String {
                 value: str,
@@ -90,7 +91,7 @@ assignable_value -> Result<LocatedAst, ParseError>:
                 ),
             })
         } else {
-            Err(ParseError::ExpectedWhile($1?.location))
+            Err(ParseError::NotCallable($5?.span().start()))
         }
     }
     | id "(" ")" {
@@ -762,7 +763,7 @@ expression -> Result<LocatedAst, ParseError>:
 	    let inner = $1?;
 	    Ok(LocatedAst{
 	        location: inner.location.clone(),
-	        ast: Ast::Compound{expressions:vec![inner], extra_semicolon: None},
+	        ast: Ast::Compound{expressions:vec![inner], extra_semicolons: Vec::new()},
         })
     }
 	| expression ";" if_else_expr {
@@ -782,151 +783,40 @@ expression -> Result<LocatedAst, ParseError>:
                 &span_to_location($2?.span(), parser_param),
                 parser_param,
             ),
-            ast: Ast::Compound{expressions:vec![inner], extra_semicolon: None},
+            ast: Ast::Compound{expressions:vec![inner], extra_semicolons: Vec::new()},
         });
     }
 	;
 
 function_mod -> Result<LocatedAst, ParseError>:
-    id "(" args_ref_or_comma_or_string_id ")" {
-        if id_match(&$1, "local") || id_match(&$1, "static") {
-            match $3? {
-                (_, Some(c)) => {
-                    return Ok(LocatedAst {
-                        ast: Ast::FunMod {
-                            kind: ModifierKind::Local,
-                            args: None,
-                            commas: Some(Box::new(c)),
-                        },
-                        location: from_to(
-                            &$1?.location,
-                            &span_to_location($4?.span(), parser_param),
-                            parser_param,
-                        ),
-                    });
-                }
-                (a, _) => {
-                    return Ok(LocatedAst {
-                        ast: Ast::FunMod {
-                            kind: ModifierKind::Local,
-                            args: a,
-                            commas: None,
-                        },
-                        location: from_to(
-                            &$1?.location,
-                            &span_to_location($4?.span(), parser_param),
-                            parser_param,
-                        ),
-                    });
-                }
-            }
-        } else if id_match(&$1, "global") || id_match(&$1, "globals") {
-            match $3? {
-                (_, Some(c)) => {
-                    return Ok(LocatedAst {
-                        ast: Ast::FunMod {
-                            kind: ModifierKind::Global,
-                            args: None,
-                            commas: Some(Box::new(c)),
-                        },
-                        location: from_to(
-                            &$1?.location,
-                            &span_to_location($4?.span(), parser_param),
-                            parser_param,
-                        ),
-                    });
-                }
-                (a, _) => {
-                    return Ok(LocatedAst {
-                        ast: Ast::FunMod {
-                            kind: ModifierKind::Global,
-                            args: a,
-                            commas: None,
-                        },
-                        location: from_to(
-                            &$1?.location,
-                            &span_to_location($4?.span(), parser_param),
-                            parser_param,
-                        ),
-                    });
-                }
-            }
-        } else if id_match(&$1, "instance") {
-            match $3? {
-                (_, Some(c)) => {
-                    return Ok(LocatedAst {
-                        ast: Ast::FunMod {
-                            kind: ModifierKind::Instance,
-                            args: None,
-                            commas: Some(Box::new(c)),
-                        },
-                        location: from_to(
-                            &$1?.location,
-                            &span_to_location($4?.span(), parser_param),
-                            parser_param,
-                        ),
-                    });
-                }
-                (a, _) => {
-                    return Ok(LocatedAst {
-                        ast: Ast::FunMod {
-                            kind: ModifierKind::Instance,
-                            args: a,
-                            commas: None,
-                        },
-                        location: from_to(
-                            &$1?.location,
-                            &span_to_location($4?.span(), parser_param),
-                            parser_param,
-                        ),
-                    });
-                }
-            }
-        }
-        Err(ParseError::ExpectedFunModifier($1?.location))
+    "MODIFIER" "(" args_ref_or_comma_or_string_id ")" {
+        let (args, commas) = $3?;
+        Ok(LocatedAst {
+            ast: Ast::FunMod {
+                kind: modifier_kind(&$1?.span(), parser_param),
+                args,
+                commas: commas.map(Box::new),
+            },
+            location: from_to(
+                &span_to_location($1?.span(), parser_param),
+                &span_to_location($4?.span(), parser_param),
+                parser_param,
+            ),
+        })
     }
-    | id "(" ")" {
-        if id_match(&$1, "instance") {
-            return Ok(LocatedAst {
-                ast: Ast::FunMod {
-                    kind: ModifierKind::Instance,
-                    args: None,
-                    commas: None,
-                },
-                location: from_to(
-                    &$1?.location,
-                    &span_to_location($3?.span(), parser_param),
-                    parser_param,
-                ),
-            });
-        } else if id_match(&$1, "local") || id_match(&$1, "static") {
-            return Ok(LocatedAst {
-                ast: Ast::FunMod {
-                    kind: ModifierKind::Local,
-                    args: None,
-                    commas: None,
-                },
-                location: from_to(
-                    &$1?.location,
-                    &span_to_location($3?.span(), parser_param),
-                    parser_param,
-                ),
-            });
-        } else if id_match(&$1, "global") || id_match(&$1, "globals") {
-            return Ok(LocatedAst {
-                ast: Ast::FunMod {
-                    kind: ModifierKind::Global,
-                    args: None,
-                    commas: None,
-                },
-                location: from_to(
-                    &$1?.location,
-                    &span_to_location($3?.span(), parser_param),
-                    parser_param,
-                ),
-            });
-        }
-        Err(ParseError::ExpectedFunModifier($1?.location))
+    | "MODIFIER" "(" ")" {
+        Ok(LocatedAst {
+            ast: Ast::FunMod {
+                kind: modifier_kind(&$1?.span(), parser_param),
+                args: None,
+                commas: None,
+            },
+            location: from_to(
+                &span_to_location($1?.span(), parser_param),
+                &span_to_location($3?.span(), parser_param),
+                parser_param,
+            ),
+        })
     }
     ;
 
@@ -1192,10 +1082,7 @@ ref_args_or_comma -> Result<(Option<Vec<LocatedAst>>, Option<LocatedAst>), Parse
     ;
 
 function -> Result<LocatedAst, ParseError>:
-    id id "(" ref_args_or_comma ")" function_mods "(" expression ")" {
-        if !id_match(&$1, "function") {
-            return Err(ParseError::ExpectedFunction($1?.location))
-        }
+    "FUNCTION" id "(" ref_args_or_comma ")" function_mods "(" expression ")" {
         match $4? {
             (_, Some(c)) => Ok(LocatedAst {
                 ast: Ast::Fun {
@@ -1208,7 +1095,7 @@ function -> Result<LocatedAst, ParseError>:
                     uuid: next_id(),
                 },
                 location: from_to(
-                    &$1?.location,
+                    &span_to_location($1?.span(), parser_param),
                     &span_to_location($9?.span(), parser_param),
                     parser_param,
                 ),
@@ -1224,17 +1111,14 @@ function -> Result<LocatedAst, ParseError>:
                     uuid: next_id(),
                 },
                 location: from_to(
-                    &$1?.location,
+                    &span_to_location($1?.span(), parser_param),
                     &span_to_location($9?.span(), parser_param),
                     parser_param,
                 ),
             }),
         }
     }
-    | id id "(" ")" function_mods "(" expression ")" {
-        if !id_match(&$1, "function") {
-            return Err(ParseError::ExpectedFunction($1?.location))
-        }
+    | "FUNCTION" id "(" ")" function_mods "(" expression ")" {
         Ok(LocatedAst {
             ast: Ast::Fun {
                 identifier: Box::new($2?),
@@ -1246,16 +1130,13 @@ function -> Result<LocatedAst, ParseError>:
                 uuid: next_id(),
             },
             location: from_to(
-                &$1?.location,
+                &span_to_location($1?.span(), parser_param),
                 &span_to_location($8?.span(), parser_param),
                 parser_param,
             ),
         })
     }
-    | id id "(" ref_args_or_comma ")" "(" expression ")" {
-        if !id_match(&$1, "function") {
-            return Err(ParseError::ExpectedFunction($1?.location))
-        }
+    | "FUNCTION" id "(" ref_args_or_comma ")" "(" expression ")" {
         match $4? {
             (_, Some(c)) => Ok(LocatedAst {
                 ast: Ast::Fun {
@@ -1268,7 +1149,7 @@ function -> Result<LocatedAst, ParseError>:
                     uuid: next_id(),
                 },
                 location: from_to(
-                    &$1?.location,
+                    &span_to_location($1?.span(), parser_param),
                     &span_to_location($8?.span(), parser_param),
                     parser_param,
                 ),
@@ -1284,17 +1165,14 @@ function -> Result<LocatedAst, ParseError>:
                     uuid: next_id(),
                 },
                 location: from_to(
-                    &$1?.location,
+                    &span_to_location($1?.span(), parser_param),
                     &span_to_location($8?.span(), parser_param),
                     parser_param,
                 ),
             }),
         }
     }
-    | id id "(" ")" "(" expression ")" {
-        if !id_match(&$1, "function") {
-            return Err(ParseError::ExpectedFunction($1?.location))
-        }
+    | "FUNCTION" id "(" ")" "(" expression ")" {
         Ok(LocatedAst {
             ast: Ast::Fun {
                 identifier: Box::new($2?),
@@ -1306,16 +1184,13 @@ function -> Result<LocatedAst, ParseError>:
                 uuid: next_id(),
             },
             location: from_to(
-                &$1?.location,
+                &span_to_location($1?.span(), parser_param),
                 &span_to_location($7?.span(), parser_param),
                 parser_param,
             ),
         })
     }
-    | id id function_mods "(" expression ")" {
-        if !id_match(&$1, "function") {
-            return Err(ParseError::ExpectedFunction($1?.location))
-        }
+    | "FUNCTION" id function_mods "(" expression ")" {
         Ok(LocatedAst {
             ast: Ast::Fun {
                 identifier: Box::new($2?),
@@ -1327,7 +1202,7 @@ function -> Result<LocatedAst, ParseError>:
                 uuid: next_id(),
             },
             location: from_to(
-                &$1?.location,
+                &span_to_location($1?.span(), parser_param),
                 &span_to_location($6?.span(), parser_param),
                 parser_param,
             ),
@@ -1335,91 +1210,21 @@ function -> Result<LocatedAst, ParseError>:
     }
     ;
 
-MANY_SEMICOLON -> Result<(usize, Location), ParseError>:
-    ";" { Ok((
-            1,
-            span_to_location($1?.span(), parser_param),
-        ))
-    }
-    | MANY_SEMICOLON ";" { 
-        let commas = $1?;
-        return Ok((
-            commas.0 + 1,
-            from_to(
-                &commas.1,
-                &span_to_location($2?.span(), parser_param),
-                parser_param,
-            ),
-        ));
-    }
+statement -> Result<LocatedAst, ParseError>:
+    if_else_expr { $1 }
+    | function { $1 }
     ;
 
-expr_or_func -> Result<LocatedAst, ParseError>:
-    if_else_expr {
-        let inner = $1?;
-        Ok(LocatedAst {
-            location: inner.location.clone(),
-            ast: Ast::Compound{expressions:vec![inner], extra_semicolon: None},
-        })
-    }
-    | function {
-        let inner = $1?;
-        Ok(LocatedAst {
-            location: inner.location.clone(),
-            ast: Ast::Compound{expressions:vec![inner], extra_semicolon: None},
-        })
-    }
-    | if_else_expr MANY_SEMICOLON expr_or_func {
-        let mut inner = $3?;
-        let fun = $1?;
-        inner.location = from_to(&fun.location, &inner.location, parser_param);
-        if let Ast::Compound{ref mut expressions, ref mut extra_semicolon} = inner.ast {
-            expressions.insert(0, fun);
-            *extra_semicolon = Some($2?);
-        }
-        Ok(inner)
-    }
-    | function MANY_SEMICOLON expr_or_func {
-        let mut inner = $3?;
-        let fun = $1?;
-        inner.location = from_to(&fun.location, &inner.location, parser_param);
-        if let Ast::Compound{ref mut expressions, ref mut extra_semicolon} = inner.ast {
-            expressions.insert(0, fun);
-            *extra_semicolon = Some($2?);
-        }
-        Ok(inner)
-    }
-    | if_else_expr MANY_SEMICOLON {
-        let inner = $1?;
-        return Ok(LocatedAst {
-            location: inner.location.clone(),
-            ast: Ast::Compound{expressions:vec![inner], extra_semicolon: Some($2?)},
-        });
-    }
-    | function MANY_SEMICOLON {
-        let inner = $1?;
-        return Ok(LocatedAst {
-            location: inner.location.clone(),
-            ast: Ast::Compound{expressions:vec![inner], extra_semicolon: Some($2?)},
-        });
+// The code is split into statements before it's parsed. There is exactly one `;` before each of them, even the first one
+// (see `parse_statements`).
+program -> Result<Vec<LocatedAst>, ParseError>:
+    ";" statement { Ok(vec![$2?]) }
+    | program ";" statement {
+        let mut statements = $1?;
+        statements.push($3?);
+        Ok(statements)
     }
     ;
-
-program -> Result<LocatedAst, ParseError>:
-    {
-        Ok(LocatedAst {
-            ast: Ast::Void,
-            location: empty_line_col(parser_param),
-        })
-    }
-	| expr_or_func {
-        let inner = $1?;
-        return Ok(LocatedAst {
-            location: inner.location.clone(),
-            ast: Ast::Program(Box::new(inner)),
-        });
-    }
-	;
 
 
 %%
@@ -1474,33 +1279,21 @@ fn from_to(from: &Location, to: &Location, parser_param: &ParserParam) -> Locati
     }
 }
 
-fn span_to_location(
-    span: Span,
-    parser_param: &ParserParam,
-) -> Location {
-    let (start_line, start_column) = parser_param.line_col(span.start());
-    let (end_line, end_column) = parser_param.line_col(span.end());
-    Location {
-        file: parser_param.file.clone(),
-        line_col: LineCol {
-            start_line: parser_param.section_line_pos + start_line,
-            end_line: parser_param.section_line_pos + end_line,
-            start_column,
-            end_column,
-        },
-        section: Some(parser_param.section_kind),
-    }
+fn span_to_location(span: Span, parser_param: &ParserParam) -> Location {
+    parser_param.location(span)
 }
 
-fn empty_line_col(parser_param: &ParserParam) -> Location {
-    Location {
-        file: parser_param.file.clone(),
-        line_col: LineCol{
-            start_line: 0,
-            end_line: 0,
-            start_column: 0,
-            end_column: 0,
-        },
-        section: Some(parser_param.section_kind),
+/// The end of the string is missing if it's not closed
+fn unquote(string: &RcSubString) -> RcSubString {
+    let quote = string.get(..1).unwrap_or_default();
+    let has_end = string.len() > 1 && string.ends_with(quote);
+    string.substr(1..string.len() - usize::from(has_end))
+}
+
+fn modifier_kind(s: &Span, parser_param: &ParserParam) -> ModifierKind {
+    match span(s, parser_param).to_lower() {
+        "local" | "static" => ModifierKind::Local,
+        "instance" => ModifierKind::Instance,
+        _ => ModifierKind::Global,
     }
 }

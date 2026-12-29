@@ -10,7 +10,8 @@ use std::{
 use std::{env, path::PathBuf};
 
 use cfgrammar::yacc::YaccKind;
-use lrlex::CTLexerBuilder;
+use lrlex::DefaultLexeme;
+use lrpar::{CTParserBuilder, RecoveryKind};
 use quote::{format_ident, quote};
 use toml::Table;
 use uuid::Uuid;
@@ -23,14 +24,7 @@ pub const SEVERITIES: [&str; 4] = ["silent", "style", "warning", "error"];
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Not ideal, copy eel_pp to build target directory
     copy_eel_pp_to_output().expect("Could not copy eel_pp to output directory");
-    CTLexerBuilder::new()
-        .lrpar_config(|ctp| {
-            ctp.yacckind(YaccKind::Grmtools)
-                .grammar_in_src_dir("../grammar/eel2.y")
-                .unwrap()
-        })
-        .lexer_in_src_dir("../grammar/eel2.l")?
-        .build()?;
+    generate_parser()?;
 
     let mut docs = generate_functions()?;
     docs.extend(generate_variables()?);
@@ -40,6 +34,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     generate_globals()?;
     generate_config()?;
     Ok(())
+}
+
+/// Names of the constants for the tokens that are not valid identifiers. The other ones have the same name as in the grammar.
+const TOKEN_NAMES: [(&str, &str); 21] = [
+    ("+", "PLUS"),
+    ("-", "MINUS"),
+    ("*", "STAR"),
+    ("/", "SLASH"),
+    ("%", "PERCENT"),
+    ("^", "CARET"),
+    ("&", "AMPERSAND"),
+    ("|", "PIPE"),
+    ("~", "TILDE"),
+    ("!", "EXCLAMATION"),
+    ("<", "LESS"),
+    (">", "GREATER"),
+    ("=", "EQUAL"),
+    ("?", "QUESTION"),
+    (":", "COLON"),
+    (";", "SEMICOLON"),
+    (",", "COMMA"),
+    ("(", "LEFT_PAREN"),
+    (")", "RIGHT_PAREN"),
+    ("[", "LEFT_BRACKET"),
+    ("]", "RIGHT_BRACKET"),
+];
+
+/// Generates the parser, and the ids of the tokens for `lexer.rs`
+fn generate_parser() -> Result<(), Box<dyn Error>> {
+    let parser = CTParserBuilder::<DefaultLexeme<u32>, u32>::new()
+        .yacckind(YaccKind::Grmtools)
+        // `section/diagnosis.rs` repairs the code
+        .recoverer(RecoveryKind::None)
+        .grammar_in_src_dir("../grammar/eel2.y")?
+        .build()?;
+    lrlex::ct_token_map(
+        "token_ids",
+        parser.token_map(),
+        Some(&TOKEN_NAMES.into_iter().collect()),
+    )
 }
 
 fn get_writer(file_name: &str) -> Result<BufWriter<File>, Box<dyn std::error::Error>> {
