@@ -71,7 +71,10 @@
       {
         "language": "jsfx",
         "scopeName": "source.jsfx",
-        "path": "./syntaxes/jsfx.tmLanguage.json"
+        "path": "./syntaxes/jsfx.tmLanguage.json",
+        "tokenTypes": {
+          "comment.line.ignored-header.word": "other"
+        }
       }
     ],
     "semanticTokenModifiers": [

@@ -8,9 +8,16 @@
     { "include": "#comments" },
     { "include": "#preprocessor" },
     { "include": "#header-directives" },
+    { "include": "#header-word" },
     { "include": "#header-ignored" }
   ],
   "repository": {
+
+    "header-word": {
+      "comment": "Same color as #header-ignored, but the extension's 'tokenTypes' don't make it a comment: VS Code doesn't suggest anything while typing in comments, and this may be the start of a directive.",
+      "match": "^\\w+$",
+      "name": "comment.line.ignored-header.word.jsfx"
+    },
 
     "header-ignored": {
       "comment": "#preprocessor is listed first at the root level so '<?' wins the tie here.",
