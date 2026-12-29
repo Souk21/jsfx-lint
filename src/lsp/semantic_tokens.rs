@@ -67,7 +67,7 @@ fn highlights(document: &Document) -> Vec<(Range<usize>, Highlight)> {
     for occurrence in document.own_occurrences() {
         let start = occurrence.name.start;
         let end = start + occurrence.name.text.len();
-        if matches!(occurrence.kind, OccurrenceKind::Call { .. }) {
+        if matches!(occurrence.kind, OccurrenceKind::Call(_)) {
             highlight_call(document, &occurrence, &mut highlights);
         } else if let Some(symbol) = document.resolve(&occurrence) {
             let start = start + this_len(&symbol);

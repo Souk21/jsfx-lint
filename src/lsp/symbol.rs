@@ -120,21 +120,19 @@ impl Symbol<'_> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum OccurrenceKind {
+pub enum OccurrenceKind<'a> {
     /// Name of a function, where it's defined
     Definition,
     /// In the parameters or the modifiers of a function
     Listed(ListKind),
     Variable,
-    Call {
-        param_count: usize,
-    },
+    Call(&'a Call),
 }
 
 /// Place where a name is used
 #[derive(Debug, Clone, Copy)]
 pub struct Occurrence<'a> {
-    pub kind: OccurrenceKind,
+    pub kind: OccurrenceKind<'a>,
     pub name: &'a Name,
     pub code: &'a Code,
     /// The one that contains it. `None` for globals, even if they are used in a function.
@@ -264,11 +262,29 @@ impl<'a> Document<'a> {
         Some((self.place_of(None, occurrence.name).range, symbol))
     }
 
+    /// Function that contains the cursor
+    pub fn function_at(&self, position: Position) -> Option<&Function> {
+        let (_, cursor) = find_position(self.source, position)?;
+        let mut functions = self.codes.iter().flat_map(|code| &code.functions);
+        functions.find(|function| (function.start..=function.end).contains(&cursor))
+    }
+
+    /// Whether the name at the cursor is followed by `[`
+    pub fn is_indexed_at(&self, position: Position) -> bool {
+        let next = || {
+            let (_, cursor) = find_position(self.source, position)?;
+            let name = self.occurrence_at(cursor)?.name;
+            let rest = self.source.get(name.start + name.text.len()..)?;
+            Some(rest.trim_start().starts_with('['))
+        };
+        next() == Some(true)
+    }
+
     /// Range, name and signature of the `loop` or `while` at the cursor. They are not symbols, as they are part of the syntax.
     pub fn loop_at(&self, position: Position) -> Option<(LspRange, &'static str, &'static str)> {
         let (_, cursor) = find_position(self.source, position)?;
         let occurrence = self.occurrence_at(cursor)?;
-        let is_call = matches!(occurrence.kind, OccurrenceKind::Call { .. });
+        let is_call = matches!(occurrence.kind, OccurrenceKind::Call(_));
         let (name, signature) = loop_keyword(&occurrence.name.text).filter(|_| is_call)?;
         Some((self.place_of(None, occurrence.name).range, name, signature))
     }
@@ -310,9 +326,7 @@ impl<'a> Document<'a> {
             }
             OccurrenceKind::Listed(_) => self.resolve_variable(&name.text, None),
             OccurrenceKind::Variable => self.resolve_variable(&name.text, function),
-            OccurrenceKind::Call { param_count } => {
-                self.find_function(name, param_count, code, function)
-            }
+            OccurrenceKind::Call(call) => self.find_function(call, code, function),
         }
     }
 
@@ -367,71 +381,26 @@ impl<'a> Document<'a> {
     /// `caller` is the function that contains the call
     fn find_function<'b>(
         &'b self,
-        call: &'b Name,
-        param_count: usize,
+        call: &'b Call,
         code: &Code,
         caller: Option<&Function>,
     ) -> Option<Symbol<'b>> {
-        type Candidate<'b> = (Option<&'b String>, &'b Name, &'b Function);
-        fn functions_of(code: &Code) -> impl Iterator<Item = Candidate<'_>> {
-            // The last definition shadows the previous ones
-            code.functions.iter().rev().filter_map(|function| {
-                let name = function.name.as_ref()?;
-                Some((code.path.as_ref(), name, function))
-            })
-        }
-        let called = call.text.as_str();
+        let called = call.name.text.as_str();
         if loop_keyword(called).is_some() {
             return None;
         }
-        let target = resolve_call(&RcSubString::from_str(called), caller).name;
-        let to_symbol = |(path, name, function): Candidate<'b>| Symbol::Function {
-            path,
+        let to_symbol = |(code, name, function): Candidate<'b>| Symbol::Function {
+            path: code.path.as_ref(),
             name,
             function,
         };
-        let search = |candidates: Vec<Candidate<'b>>| {
-            let functions = candidates.into_iter().map(|candidate| {
-                let (_, name, function) = candidate;
-                let params = |list: &&List| list.kind == ListKind::Params;
-                let list = function.lists.iter().find(params);
-                let count = list.map_or(0, |list| list.names.len());
-                (name.text.as_str(), count, candidate)
-            });
-            FunctionSearch::new(&target, param_count).find(functions)
-        };
-
-        // Functions can only call the ones that are defined before them, in the same section or in @init
         let codes: Vec<_> = self.all_codes().collect();
-        let code_idx = codes.iter().position(|other| std::ptr::eq(*other, code))?;
-        let is_init = |code: &Code| code.section == Some("init");
-        // Only the @init sections of different files are merged
-        let is_same_section = |other: &Code| {
-            other.section == code.section && (is_init(code) || other.path == code.path)
-        };
-        let same_section = codes
-            .iter()
-            .enumerate()
-            .take(code_idx + 1)
-            .rev()
-            .filter(|(_, other)| is_same_section(other))
-            .flat_map(|(idx, other)| {
-                functions_of(other)
-                    .filter(move |(_, _, function)| idx < code_idx || function.end < call.start)
-            });
-        let init = codes
-            .iter()
-            .rev()
-            .filter(|other| is_init(other) && !is_init(code))
-            .flat_map(|other| functions_of(other));
-        let callable: Vec<_> = same_section.chain(init).collect();
-
         let builtin = |any_count: bool| {
             self.builtin_functions(called)
-                .find(|fun| any_count || match_arg_count(param_count, &fun.args))
+                .find(|fun| any_count || match_arg_count(call.param_count, &fun.args))
                 .map(|fun| Symbol::BuiltinFunction(&fun.name))
         };
-        let with_wrong_count = match search(callable) {
+        let with_wrong_count = match find_callable(&codes, call, code, caller) {
             FoundFunction::Exact(found) => return Some(to_symbol(found)),
             FoundFunction::WrongParamCount(found) => Some(found),
             FoundFunction::None => None,
@@ -442,7 +411,7 @@ impl<'a> Document<'a> {
             .or_else(|| {
                 // It can't be called from here, which is an error, but it's still useful to find it
                 let codes = self.codes.iter().chain(self.linked.codes());
-                match search(codes.flat_map(functions_of).collect()) {
+                match search(call, caller, codes.flat_map(functions_of)) {
                     FoundFunction::Exact(found) | FoundFunction::WrongParamCount(found) => {
                         Some(to_symbol(found))
                     }
@@ -452,15 +421,71 @@ impl<'a> Document<'a> {
     }
 }
 
+/// Function of the effect, and the code that contains it
+type Candidate<'a> = (&'a Code, &'a Name, &'a Function);
+
+/// The last definition shadows the previous ones
+fn functions_of(code: &Code) -> impl Iterator<Item = Candidate<'_>> {
+    let functions = code.functions.iter().rev();
+    functions.filter_map(move |function| Some((code, function.name.as_ref()?, function)))
+}
+
+fn search<'a>(
+    call: &Call,
+    caller: Option<&Function>,
+    candidates: impl Iterator<Item = Candidate<'a>>,
+) -> FoundFunction<Candidate<'a>> {
+    let target = resolve_call(&RcSubString::from_str(&call.name.text), caller).name;
+    let functions = candidates.map(|candidate| {
+        let (_, name, function) = candidate;
+        let params = |list: &&List| list.kind == ListKind::Params;
+        let list = function.lists.iter().find(params);
+        let count = list.map_or(0, |list| list.names.len());
+        (name.text.as_str(), count, candidate)
+    });
+    FunctionSearch::new(&target, call.param_count).find(functions)
+}
+
+/// Finds the function of the effect that is called. `codes` are all the ones of the program, `code` is the one that contains
+/// the call, and `caller` is the function that contains it.
+pub fn find_callable<'a>(
+    codes: &[&'a Code],
+    call: &Call,
+    code: &Code,
+    caller: Option<&Function>,
+) -> FoundFunction<Candidate<'a>> {
+    // Functions can only call the ones that are defined before them, in the same section or in @init
+    let Some(code_idx) = codes.iter().position(|other| std::ptr::eq(*other, code)) else {
+        return FoundFunction::None;
+    };
+    let is_init = |code: &Code| code.section == Some("init");
+    // Only the @init sections of different files are merged
+    let is_same_section =
+        |other: &Code| other.section == code.section && (is_init(code) || other.path == code.path);
+    let same_section = codes
+        .iter()
+        .enumerate()
+        .take(code_idx + 1)
+        .rev()
+        .filter(|(_, other)| is_same_section(other))
+        .flat_map(|(idx, other)| {
+            functions_of(other)
+                .filter(move |(_, _, function)| idx < code_idx || function.end < call.name.start)
+        });
+    let init = codes
+        .iter()
+        .rev()
+        .filter(|other| is_init(other) && !is_init(code))
+        .flat_map(|other| functions_of(other));
+    search(call, caller, same_section.chain(init))
+}
+
 fn occurrences_in(code: &Code) -> impl Iterator<Item = Occurrence<'_>> {
     let occurrence = move |kind, name, function| Occurrence {
         kind,
         name,
         code,
         function,
-    };
-    let call = move |call: &'_ Call| OccurrenceKind::Call {
-        param_count: call.param_count,
     };
     let in_functions = code.functions.iter().flat_map(move |function| {
         let function_name = function
@@ -479,7 +504,7 @@ fn occurrences_in(code: &Code) -> impl Iterator<Item = Occurrence<'_>> {
         let calls = function
             .calls
             .iter()
-            .map(move |other| occurrence(call(other), &other.name, Some(function)));
+            .map(move |other| occurrence(OccurrenceKind::Call(other), &other.name, Some(function)));
         function_name.chain(listed).chain(members).chain(calls)
     });
     let globals = code
@@ -489,7 +514,7 @@ fn occurrences_in(code: &Code) -> impl Iterator<Item = Occurrence<'_>> {
     let calls = code
         .calls
         .iter()
-        .map(move |other| occurrence(call(other), &other.name, None));
+        .map(move |other| occurrence(OccurrenceKind::Call(other), &other.name, None));
     in_functions.chain(globals).chain(calls)
 }
 

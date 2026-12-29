@@ -2,9 +2,12 @@
 //!
 //! EEL2 variables are not declared, so the definition of a global is the first place where it's assigned.
 
+use std::collections::HashSet;
+
 use lsp_types::Position;
 
-use super::code::{Code, Function, Name, find_position, split_sections};
+use super::code::{Code, Function, ListKind, Name, find_position, split_sections};
+use super::members::{assignments_on_objects, members_of};
 use super::symbol::{Document, Place, Symbol};
 
 /// Name found in the document, or in the file that has this path
@@ -37,9 +40,19 @@ pub fn find(document: &Document, position: Position) -> Vec<Place> {
         } => vec![(None, declaration)],
         Symbol::Member {
             member, function, ..
-        } => find_member(&format!("this.{member}"), function, document),
+        } => find_member(member, function, document),
         Symbol::Slider(slider) => return vec![document.place_of_slider(slider)],
-        Symbol::Global(name) => find_global(name, document).into_iter().collect(),
+        Symbol::Global(name) => match find_global(name, document) {
+            Some((_, found)) if !found.is_assigned => {
+                let by_methods = assigned_by_methods(name, None, document);
+                if by_methods.is_empty() {
+                    find_global(name, document).into_iter().collect()
+                } else {
+                    by_methods
+                }
+            }
+            found => found.into_iter().collect(),
+        },
         Symbol::BuiltinFunction(_) | Symbol::BuiltinVariable(_) => Vec::new(),
     };
     found
@@ -86,18 +99,74 @@ fn first_assignment<'a>(
 /// Finds where `this.foo` is assigned: in the same function, or else in all the other ones, as there is no way to know
 /// which ones are called on the same object.
 fn find_member<'a>(member: &str, function: &'a Function, document: &'a Document) -> Vec<Found<'a>> {
+    let this_member = format!("this.{member}");
+    // `foo` is the same as `this.foo` if it's in `instance()`
+    let is_member = |function: &Function, name: &Name| {
+        name.text.eq_ignore_ascii_case(&this_member)
+            || (name.text.eq_ignore_ascii_case(member)
+                && matches!(
+                    function.declaration(&name.text),
+                    Some((_, ListKind::Instance))
+                ))
+    };
     let assignment = |path: Option<&'a String>, function: &'a Function| {
-        let members = function.members.iter().map(move |name| (path, name));
-        first_assignment(member, members, false)
+        let mut members = function.members.iter();
+        let found = members.find(|name| name.is_assigned && is_member(function, name))?;
+        Some((path, found))
     };
     if let Some(found) = assignment(None, function) {
         return vec![found];
     }
-    in_execution_order(document)
-        .flat_map(|code| {
+    let functions = || {
+        in_execution_order(document).flat_map(|code| {
             let functions = code.functions.iter();
-            functions.filter_map(|function| assignment(code.path.as_ref(), function))
+            functions.map(|function| (code.path.as_ref(), function))
         })
+    };
+    let mut found: Vec<_> = functions()
+        .filter_map(|(path, function)| assignment(path, function))
+        .collect();
+    if found.is_empty() {
+        found = assigned_by_methods(&this_member, Some(function), document);
+    }
+    if found.is_empty() {
+        let codes: Vec<_> = document.all_codes().collect();
+        found = assignments_on_objects(member, function, &codes)
+            .into_iter()
+            .map(|(code, name)| (code.path.as_ref(), name))
+            .collect();
+    }
+    if found.is_empty() {
+        // Never assigned, but it can be declared
+        found = functions()
+            .filter_map(|(path, function)| {
+                let (declared, _) = function.own_names().find(|(name, kind)| {
+                    *kind == ListKind::Instance && name.text.eq_ignore_ascii_case(member)
+                })?;
+                Some((path, declared))
+            })
+            .collect();
+    }
+    found
+}
+
+/// Finds where `foo.bar` is assigned by the methods that are called on `foo`. `function` is the one that contains it.
+fn assigned_by_methods<'a>(
+    variable: &str,
+    function: Option<&Function>,
+    document: &'a Document,
+) -> Vec<Found<'a>> {
+    let Some((object, member)) = variable.rsplit_once('.') else {
+        return Vec::new();
+    };
+    let codes: Vec<_> = document.all_codes().collect();
+    let mut seen = HashSet::new();
+    members_of(object, function, &codes)
+        .into_iter()
+        .filter(|(_, name, found)| name.is_assigned && found.eq_ignore_ascii_case(member))
+        // A method can be called several times
+        .filter(|(_, name, _)| seen.insert(std::ptr::from_ref(*name)))
+        .map(|(code, name, _)| (code.path.as_ref(), name))
         .collect()
 }
 
@@ -221,6 +290,42 @@ mod tests {
         check(
             "@init\nfunction f() (^this.a = 1; this.a = 2);\nfunction g() (this.|a);\nfunction h() (^this.a = 1);",
         );
+    }
+
+    #[test]
+    fn members_of_instance_modifier() {
+        check("@init\nfunction f() instance(a) (^a = 1);\nfunction g() (this.|a);");
+        check("@init\nfunction f() instance(a) (^a.b = 1);\nfunction g() (this.a.|b);");
+        check("@init\nfunction f() instance(a) (^A = 1; this.|a);");
+        // Not the same variable
+        check("@init\nfunction f(a) (a = 1);\nfunction g() (this.|a);");
+        // Never assigned
+        check("@init\nfunction f() instance(^a) (foo(a));\nfunction g() (this.|a);");
+    }
+
+    #[test]
+    fn members_set_by_methods() {
+        let set = "@init\nfunction set() (^this.a = 1);\n";
+        check(&format!("{set}o.set(); o.set(); o.|a;"));
+        check(&format!("{set}o.p.set(); o.p.|a;"));
+        check(&format!("{set}function f() (this.p.set(); this.p.|a);"));
+        check(&format!(
+            "{set}function f() (this.set());\no.f();\n@gfx\no.|a;"
+        ));
+        // Assigned directly
+        let set = set.replace('^', "");
+        check(&format!("{set}o.set(); ^o.a = 1; o.|a;"));
+        // Another object
+        check(&format!("{set}p.set(); ^o.|a;"));
+    }
+
+    #[test]
+    fn members_set_on_the_object() {
+        check("@init\nfunction get() (this.|a);\np.a = 1; ^o.a = 1; o.a = 2; o.get();");
+        check(
+            "@init\nfunction get() (this.|a);\nfunction f() (^this.p.a = 1; this.p.get());\no.f();",
+        );
+        check("@init\nfunction get() (this.|a);\no.a = 1;");
     }
 
     #[test]

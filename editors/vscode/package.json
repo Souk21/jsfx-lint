@@ -50,6 +50,11 @@
                 "title": "Expand Preprocessor Blocks in Entire File"
             },
             {
+                "command": "jsfx-lint.selectLiveInstance",
+                "category": "JSFX",
+                "title": "Live Values (JSFX+)"
+            },
+            {
                 "command": "jsfx-lint.restart",
                 "category": "JSFX",
                 "title": "Restart Language Server"
@@ -63,6 +68,10 @@
                 },
                 {
                     "command": "jsfx-lint.expandFile",
+                    "when": "editorLangId == jsfx && resourceScheme =~ /^(file|untitled)$/"
+                },
+                {
+                    "command": "jsfx-lint.selectLiveInstance",
                     "when": "editorLangId == jsfx && resourceScheme =~ /^(file|untitled)$/"
                 }
             ]
@@ -149,6 +158,18 @@
                     "default": "",
                     "scope": "machine-overridable",
                     "markdownDescription": "Path of the `jsfx-lint` binary: absolute, starting with `~/`, or a command name to look for in `PATH`. `eel_pp` must be in the same directory as the binary. If empty, the one included in the extension is used."
+                },
+                "jsfx-lint.liveValues": {
+                    "type": "boolean",
+                    "default": false,
+                    "scope": "machine",
+                    "markdownDescription": "Show the values of variables on hover, from the effects that are running in REAPER. It needs JSFX+, the modified JSFX library. This creates `~/.jsfx-live`, which makes REAPER listen for local connections. Turning it off deletes it."
+                },
+                "jsfx-lint.recompileOnSave": {
+                    "type": "boolean",
+                    "default": true,
+                    "scope": "machine",
+                    "markdownDescription": "When a file is saved, recompile the effects that use it in REAPER, like the IDE of REAPER does. This can reset their variables. Auto save is ignored. It only works if `#jsfx-lint.liveValues#` is on."
                 },
                 "jsfx-lint.lints": {
                     "type": "object",

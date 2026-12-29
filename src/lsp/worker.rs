@@ -51,8 +51,12 @@ pub enum Event {
     Closed {
         uri: Url,
     },
-    /// Severity of the lints
-    ConfigChanged(HashMap<IssueKind, Severity>),
+    ConfigChanged {
+        /// Severity of the lints
+        lints: HashMap<IssueKind, Severity>,
+        /// The setting that shows the values of the running effects, for the main thread
+        live_values: Option<serde_json::Value>,
+    },
     /// Files were created, changed or deleted on disk
     FilesChanged(Vec<FileEvent>),
     /// Request that is answered when the latest version of the document is linted
@@ -267,8 +271,11 @@ impl Worker {
                 self.requests.push(request);
                 return;
             }
-            Event::ConfigChanged(config) => {
-                self.config = config;
+            Event::ConfigChanged { lints, .. } => {
+                if self.config == lints {
+                    return;
+                }
+                self.config = lints;
                 self.last_event = Instant::now();
                 self.pending.extend(self.documents.keys().cloned());
                 return;

@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 use super::run;
 
+mod live;
+
 /// Editor connected to a server that runs in another thread
 struct Client {
     connection: Connection,
@@ -32,12 +34,14 @@ impl Client {
     /// `params` are the ones of `initialize`
     fn with_params(params: Value) -> Self {
         let (server, connection) = Connection::memory();
-        let server = thread::spawn(|| run(server).unwrap());
+        let dir = std::env::temp_dir().join(format!("jsfx-lint-{}", Uuid::new_v4()));
+        let live_folder = dir.join(".jsfx-live");
+        let server = thread::spawn(|| run(server, Some(live_folder)).unwrap());
         let client = Self {
             connection,
             server,
             received: RefCell::default(),
-            dir: std::env::temp_dir().join(format!("jsfx-lint-{}", Uuid::new_v4())),
+            dir,
         };
         let response = client.request("initialize", params);
         assert_eq!(response["capabilities"]["textDocumentSync"], 1);

@@ -32,12 +32,12 @@ fn is_declaration(occurrence: &Occurrence) -> bool {
     match occurrence.kind {
         OccurrenceKind::Definition => true,
         OccurrenceKind::Listed(kind) => kind != ListKind::Global,
-        OccurrenceKind::Variable | OccurrenceKind::Call { .. } => false,
+        OccurrenceKind::Variable | OccurrenceKind::Call(_) => false,
     }
 }
 
 fn refers_to<'a>(document: &'a Document, occurrence: &Occurrence<'a>, symbol: &Symbol) -> bool {
-    let is_call = matches!(occurrence.kind, OccurrenceKind::Call { .. });
+    let is_call = matches!(occurrence.kind, OccurrenceKind::Call(_));
     let function_name = match symbol {
         Symbol::Function { name, .. } => Some(name.text.as_str()),
         Symbol::BuiltinFunction(name) => Some(*name),

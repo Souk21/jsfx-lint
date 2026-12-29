@@ -12,6 +12,7 @@ use super::code::{
     Code, Function, ListKind, Token, TokenKind, find_position, parse_code, parse_sliders,
     split_sections,
 };
+use super::members::members_of;
 use super::program_symbols::Linked;
 use super::snippets::{Snippet, Snippets};
 use crate::context::MaybeContext;
@@ -274,10 +275,11 @@ impl Completer {
         }
 
         if let Some(function) = function {
-            add_function_variables(items, cursor, function, codes, linked);
+            add_function_variables(items, cursor, function);
         } else {
             items.keyword("function", "function name(parameters) (code)");
         }
+        add_members(items, cursor, function, codes, linked);
         // Functions can only call the ones that are defined before them, in the same section or in @init
         let callable = codes
             .iter()
@@ -417,13 +419,7 @@ impl Completer {
     }
 }
 
-fn add_function_variables(
-    items: &mut Items,
-    cursor: usize,
-    function: &Function,
-    codes: &[Code],
-    linked: &Linked,
-) {
+fn add_function_variables(items: &mut Items, cursor: usize, function: &Function) {
     let kind = CompletionItemKind::VARIABLE;
     items.keyword("this", "instance");
     for (name, list_kind) in function.own_names() {
@@ -434,16 +430,32 @@ fn add_function_variables(
             items.add(&name.text, kind, "variable".to_string(), LOCAL);
         }
     }
-    if items.namespace.starts_with("this.") {
-        // Other functions are often called on the same object
-        let functions = codes
-            .iter()
-            .chain(linked.codes())
-            .flat_map(|code| &code.functions);
-        for name in functions.flat_map(|function| &function.members) {
-            if !name.touches(cursor) {
-                items.add(&name.text, kind, "variable".to_string(), USER);
-            }
+}
+
+/// Adds the variables of the object before the `.` that are used by its methods. For `this`, they are the ones of every
+/// function, as they are often called on the same object.
+fn add_members(
+    items: &mut Items,
+    cursor: usize,
+    function: Option<&Function>,
+    codes: &[Code],
+    linked: &Linked,
+) {
+    let Some(object) = items.namespace.strip_suffix('.') else {
+        return;
+    };
+    let before = linked.before.iter().copied();
+    let all_codes: Vec<_> = before
+        .chain(codes)
+        .chain(linked.after.iter().copied())
+        .collect();
+    for (_, name, member) in members_of(object, function, &all_codes) {
+        // Positions in other files are not relative to the document
+        let is_being_typed = name.range.is_none() && name.touches(cursor);
+        if !is_being_typed {
+            let label = format!("{}{member}", items.namespace);
+            let kind = CompletionItemKind::VARIABLE;
+            items.add(&label, kind, "variable".to_string(), USER);
         }
     }
 }
@@ -764,6 +776,76 @@ mod tests {
         );
         let in_function = format!("{source}function get() ( this.| );");
         check(&in_function, &["this.val", "this.set"], &["this", "obj.a"]);
+    }
+
+    #[test]
+    fn members_set_by_methods() {
+        let source = "@init\nfunction set(x) ( this.val = x; );\nfunction init() instance(osc) ( osc.set(1); osc.phase = 0; this.set(2); );\nobj.init(); other.set(1);\n";
+        check(
+            &format!("{source}Obj.|"),
+            &["obj.val", "obj.osc.val", "obj.osc.phase"],
+            &["obj.", "obj.osc", "this.val"],
+        );
+        check(
+            &format!("{source}@gfx\nobj.osc.p|"),
+            &["obj.osc.val", "obj.osc.phase"],
+            &["obj.val"],
+        );
+        check(
+            &format!("{source}other.|"),
+            &["other.val"],
+            &["other.osc.val", "other.osc.phase"],
+        );
+        check(&format!("{source}unknown.|"), &[], &["unknown.val"]);
+        // In a function
+        check(
+            &format!("{source}function f() ( this.| );"),
+            &["this.val", "this.osc.phase"],
+            // Only the direct members of the other functions
+            &["obj.val", "this.osc.val"],
+        );
+        check(
+            &format!("{source}function f() ( this.osc.| );"),
+            &["this.osc.val", "this.osc.phase"],
+            &["this.val"],
+        );
+        check(
+            &format!("{source}function f() ( this.init(); this.a.init(); this.| );"),
+            &["this.val", "this.osc.val", "this.a.val", "this.a.osc.val"],
+            &[],
+        );
+        check(
+            &format!("{source}function f() instance(osc) ( osc.| );"),
+            &["osc.val", "osc.phase"],
+            &[],
+        );
+        check(
+            &format!("{source}function f(obj*) ( obj.set(1); obj.| );"),
+            &["obj.val"],
+            &["obj.osc.val"],
+        );
+        check(
+            &format!("{source}function f() ( obj.| );"),
+            &["obj.val", "obj.osc.val"],
+            &[],
+        );
+    }
+
+    #[test]
+    fn many_objects() {
+        let mut source = "@init\nfunction f0() ( this.x = 1; );\n".to_string();
+        for idx in 1..40 {
+            let previous = idx - 1;
+            source +=
+                &format!("function f{idx}() ( this.a.f{previous}(); this.b.f{previous}(); );\n");
+        }
+        // Calls itself, which is an error
+        source += "function g() ( this.a.g(); this.y = 1; );\n";
+        check(
+            &format!("{source}o.f39(); o.f0(); o.g(); o.|"),
+            &["o.x", "o.y"],
+            &[],
+        );
     }
 
     #[test]

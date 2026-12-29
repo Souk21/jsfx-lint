@@ -1,5 +1,6 @@
 //! Language server, over stdin and stdout. It publishes diagnostics, completes code, describes, finds and highlights symbols,
-//! shows the value of constant variables, and shows and edits colors.
+//! shows the value of constant variables, and shows and edits colors. Hover can also show the values of the effects that are
+//! running in REAPER, and a request recompiles them.
 //!
 //! The main thread receives messages, and forwards document changes to a worker thread, which does the linting.
 //! A `Program` can't be sent between threads (it uses `Rc`), so it never leaves the worker.
@@ -14,7 +15,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{
     DidChangeConfiguration, DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
     DidOpenTextDocument, Notification as _,
@@ -28,11 +29,10 @@ use lsp_types::{
     ColorPresentation, ColorPresentationParams, ColorProviderCapability, CompletionItem,
     CompletionOptions, CompletionParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
     DidChangeWatchedFilesParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DocumentColorParams, DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, Hover,
-    HoverParams, InlayHintParams, Location, OneOf, Position, Range, ReferenceParams,
-    SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
-    ServerCapabilities, TextDocumentIdentifier, TextDocumentPositionParams, TextDocumentSyncKind,
-    Url,
+    DocumentColorParams, DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, HoverParams,
+    InlayHintParams, Location, OneOf, Position, Range, ReferenceParams, SemanticTokens,
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams, ServerCapabilities,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextDocumentSyncKind, Url,
 };
 
 use crate::file::File;
@@ -40,6 +40,7 @@ use crate::{IssueKind, Severity, config};
 use completion::Completer;
 use expand::{ExpandBlock, ExpandFile};
 use inlay_hints::ConstantValues;
+use live::{Live, LiveNames};
 use program_symbols::{Linked, ProgramSymbols, Programs, importers_of};
 use symbol::{Builtins, Document, Place};
 use watcher::{ImportWatcher, watch_files};
@@ -52,6 +53,9 @@ pub(crate) mod definition;
 mod expand;
 pub(crate) mod hover;
 pub(crate) mod inlay_hints;
+mod live;
+mod live_client;
+mod members;
 pub(crate) mod outline;
 pub(crate) mod program_symbols;
 pub(crate) mod references;
@@ -78,12 +82,13 @@ struct Constants {
 /// Runs the server until the client disconnects. Nothing else can write to stdout, so errors are logged to stderr.
 pub fn run_stdio() -> Result<(), Box<dyn Error>> {
     let (connection, io_threads) = Connection::stdio();
-    run(connection)?;
+    run(connection, live_client::default_folder())?;
     io_threads.join()?;
     Ok(())
 }
 
-fn run(connection: Connection) -> Result<(), Box<dyn Error>> {
+/// `live_folder` is where REAPER processes write how to connect to them
+fn run(connection: Connection, live_folder: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let capabilities = ServerCapabilities {
         // Clients send the entire text on each change
         text_document_sync: Some(TextDocumentSyncKind::FULL.into()),
@@ -131,7 +136,9 @@ fn run(connection: Connection) -> Result<(), Box<dyn Error>> {
         constants.clone(),
     );
     let worker = thread::spawn(move || worker.run(&received_events));
-    // Drops `events` when it returns, which stops the worker
+    let (mut live, live_thread) = Live::start(live_folder, connection.sender.clone());
+    live.set_enabled(params.pointer("/initializationOptions/liveValues"));
+    // Drops `events` and `live` when it returns, which stops the threads
     let completer = Completer::new(has_snippets);
     let builtins = Builtins::new();
     let result = handle_messages(
@@ -141,7 +148,11 @@ fn run(connection: Connection) -> Result<(), Box<dyn Error>> {
         &constants,
         &completer,
         &builtins,
+        live,
     );
+    live_thread
+        .join()
+        .map_err(|_| "the live values thread panicked")?;
     worker.join().map_err(|_| "the worker thread panicked")?;
     result
 }
@@ -153,6 +164,7 @@ fn handle_messages(
     constants: &LintedConstants,
     completer: &Completer,
     builtins: &Builtins,
+    mut live: Live,
 ) -> Result<(), Box<dyn Error>> {
     // Text of the open documents
     let mut documents = HashMap::new();
@@ -167,6 +179,25 @@ fn handle_messages(
                     ExpandBlock::METHOD | ExpandFile::METHOD
                 ) {
                     expand(request, &documents, connection.sender.clone());
+                    continue;
+                }
+                if request.method == live::LIST_INSTANCES {
+                    let id = request.id.clone();
+                    let is_background = request.params.get("isBackground");
+                    let is_background =
+                        is_background.and_then(serde_json::Value::as_bool) == Some(true);
+                    match serde_json::from_value::<TextDocumentIdentifier>(request.params) {
+                        Ok(params) => live.list_instances(id, &params.uri, is_background),
+                        Err(error) => {
+                            let code = ErrorCode::InvalidParams as i32;
+                            let response = Response::new_err(id, code, error.to_string());
+                            connection.sender.send(response.into())?;
+                        }
+                    }
+                    continue;
+                }
+                if request.method == live::RECOMPILE {
+                    live.recompile(request);
                     continue;
                 }
                 if matches!(
@@ -184,6 +215,19 @@ fn handle_messages(
                     }
                     continue;
                 }
+                if request.method == HoverRequest::METHOD {
+                    match serde_json::from_value(request.params) {
+                        Ok(params) => hover(
+                            request.id, params, builtins, &documents, programs, constants, &live,
+                        ),
+                        Err(error) => {
+                            let code = ErrorCode::InvalidParams as i32;
+                            let response = Response::new_err(request.id, code, error.to_string());
+                            connection.sender.send(response.into())?;
+                        }
+                    }
+                    continue;
+                }
                 let response = match request.method.as_str() {
                     Completion::METHOD => respond::<Completion>(request, |params| {
                         Some(complete(params, completer, &documents, programs).into())
@@ -196,9 +240,6 @@ fn handle_messages(
                     }),
                     References::METHOD => respond::<References>(request, |params| {
                         Some(find_references(params, builtins, &documents, programs))
-                    }),
-                    HoverRequest::METHOD => respond::<HoverRequest>(request, |params| {
-                        hover(params, builtins, &documents, programs, constants)
                     }),
                     ColorPresentationRequest::METHOD => {
                         respond::<ColorPresentationRequest>(request, |params| {
@@ -223,6 +264,9 @@ fn handle_messages(
                 };
                 connection.sender.send(response.into())?;
             }
+            Message::Notification(notification) if notification.method == live::SELECT_INSTANCE => {
+                live.select_instance(&notification.params);
+            }
             Message::Notification(notification) => match to_event(notification) {
                 Ok(Some(event)) => {
                     match &event {
@@ -232,7 +276,10 @@ fn handle_messages(
                         Event::Closed { uri } => {
                             documents.remove(uri);
                         }
-                        Event::ConfigChanged(_) | Event::FilesChanged(_) | Event::Request(_) => {}
+                        Event::ConfigChanged { live_values, .. } => {
+                            live.set_enabled(live_values.as_ref());
+                        }
+                        Event::FilesChanged(_) | Event::Request(_) => {}
                     }
                     events.send(event)?;
                 }
@@ -464,27 +511,44 @@ fn find_references(
     })
 }
 
+/// Responds from another thread if the values of the running effects are needed
 fn hover(
+    id: RequestId,
     params: HoverParams,
     builtins: &Builtins,
     documents: &HashMap<Url, String>,
     programs: &LintedPrograms,
     constants: &LintedConstants,
-) -> Option<Hover> {
+    live: &Live,
+) {
     let TextDocumentPositionParams {
         text_document: TextDocumentIdentifier { uri },
         position,
     } = params.text_document_position_params;
-    let text = documents.get(&uri)?;
-    let constants = constants.lock().unwrap_or_else(PoisonError::into_inner);
-    let values = constants
-        .get(&uri)
-        .filter(|constants| constants.text == *text)
-        .map(|constants| &constants.values);
-    contexts_of(&uri, programs).iter().find_map(|context| {
-        let linked = context.linked();
-        hover::hover(&Document::new(text, &linked, builtins), position, values)
-    })
+    let mut found = None;
+    let mut live_names = LiveNames::default();
+    if let Some(text) = documents.get(&uri) {
+        let constants = constants.lock().unwrap_or_else(PoisonError::into_inner);
+        let values = constants
+            .get(&uri)
+            .filter(|constants| constants.text == *text)
+            .map(|constants| &constants.values);
+        for context in contexts_of(&uri, programs) {
+            let linked = context.linked();
+            let document = Document::new(text, &linked, builtins);
+            if found.is_none() {
+                found = hover::hover(&document, position, values);
+            }
+            if !live.is_enabled() {
+                if found.is_some() {
+                    break;
+                }
+                continue;
+            }
+            live_names.add(&document, position);
+        }
+    }
+    live.hover(id, found, &uri, live_names);
 }
 
 fn present_color(
@@ -631,7 +695,10 @@ fn to_event(notification: Notification) -> Result<Option<Event>, serde_json::Err
             let params: DidChangeConfigurationParams = serde_json::from_value(params)?;
             // Clients may send the settings of other servers, or none
             let settings = params.settings.get("jsfx-lint");
-            settings.map(|settings| Event::ConfigChanged(load_config(settings.get("lints"))))
+            settings.map(|settings| Event::ConfigChanged {
+                lints: load_config(settings.get("lints")),
+                live_values: settings.get("liveValues").cloned(),
+            })
         }
         _ => None,
     };

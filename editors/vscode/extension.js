@@ -3,6 +3,7 @@ const os = require("node:os");
 const path = require("node:path");
 const vscode = require("vscode");
 const { DocumentColorRequest, LanguageClient } = require("vscode-languageclient/node");
+const { LIVE_VALUES_SETTING, LiveStatus } = require("./live");
 
 const PATH_SETTING = "jsfx-lint.path";
 const LINTS_SETTING = "jsfx-lint.lints";
@@ -26,6 +27,8 @@ let client;
 let isStartRequested = false;
 /** Binary included in the extension, if this package has one */
 let bundledBinary;
+/** @type {LiveStatus | undefined} */
+let liveStatus;
 /** URIs of the open documents whose language was detected, to let users change it back */
 const detected = new Set();
 /** Starts and stops are queued, so that two servers never run at the same time */
@@ -52,13 +55,25 @@ exports.activate = (context) => {
   bundledBinary = context.asAbsolutePath(
     path.join("bin", process.platform === "win32" ? "jsfx-lint.exe" : "jsfx-lint"),
   );
+  liveStatus = new LiveStatus(
+    () => client,
+    () => queue,
+    restart,
+  );
   context.subscriptions.push(
+    liveStatus,
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(PATH_SETTING) && isStartRequested) {
         restart();
       }
-      if (event.affectsConfiguration(LINTS_SETTING)) {
-        enqueue(sendLints);
+      if (
+        event.affectsConfiguration(LINTS_SETTING) ||
+        event.affectsConfiguration(LIVE_VALUES_SETTING)
+      ) {
+        enqueue(sendSettings);
+      }
+      if (event.affectsConfiguration(LIVE_VALUES_SETTING)) {
+        liveStatus.refresh();
       }
       if (event.affectsConfiguration("editor.colorDecorators")) {
         showComputedColors();
@@ -85,6 +100,7 @@ exports.activate = (context) => {
     vscode.commands.registerCommand("jsfx-lint.restart", restart),
   );
   vscode.workspace.textDocuments.forEach(onOpen);
+  liveStatus.refresh();
   return queue;
 };
 
@@ -149,7 +165,7 @@ async function start() {
         { scheme: "untitled", language: "jsfx" },
       ],
       // The protocol can't refresh colors, so this asks the server for its own notification
-      initializationOptions: { colorsChanged: true, lints: lints() },
+      initializationOptions: { colorsChanged: true, ...settings() },
       // Don't retry, and don't show a message as `start` does
       initializationFailedHandler: () => false,
       middleware: {
@@ -330,15 +346,20 @@ async function showExpansion(source, onlyBlock, text) {
   });
 }
 
-/** Severities of the lints that are not the default ones */
-function lints() {
-  return vscode.workspace.getConfiguration().get(LINTS_SETTING);
+/** Settings that the server uses */
+function settings() {
+  const configuration = vscode.workspace.getConfiguration();
+  return {
+    // Only the severities that are not the default ones
+    lints: configuration.get(LINTS_SETTING),
+    liveValues: configuration.get(LIVE_VALUES_SETTING),
+  };
 }
 
-async function sendLints() {
+async function sendSettings() {
   try {
     await client?.sendNotification("workspace/didChangeConfiguration", {
-      settings: { "jsfx-lint": { lints: lints() } },
+      settings: { "jsfx-lint": settings() },
     });
   } catch (error) {
     // The server may have crashed
