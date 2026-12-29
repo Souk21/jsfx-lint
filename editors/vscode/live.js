@@ -22,6 +22,9 @@ class LiveStatus {
   /** URIs of the files to recompile */
   saved = new Set();
   saveTimer;
+  selectionChanged = new vscode.EventEmitter();
+  /** When the user chooses another instance */
+  onDidSelect = this.selectionChanged.event;
 
   /**
    * `getClient` returns `undefined` if the server is not running, and `whenReady` waits until it's started and has the current
@@ -41,6 +44,7 @@ class LiveStatus {
     const refresh = () => this.refresh();
     this.disposables = [
       this.item,
+      this.selectionChanged,
       vscode.window.onDidChangeActiveTextEditor(refresh),
       vscode.window.onDidChangeVisibleTextEditors(refresh),
       vscode.window.onDidChangeWindowState(refresh),
@@ -141,8 +145,21 @@ class LiveStatus {
     return result;
   }
 
-  /** Recompiles from the menu */
-  async recompileManually(document, reset, instance) {
+  /** Shows only this instance, or all of them if it's `null` */
+  async select(document, instance) {
+    const client = this.getClient();
+    await client?.sendNotification("jsfx-lint/selectLiveInstance", {
+      uri: client.code2ProtocolConverter.asUri(document.uri),
+      instance,
+    });
+    this.selectionChanged.fire();
+  }
+
+  /** Recompiles from the menu or the view of the instances. `target` describes what is recompiled. */
+  async recompileManually(document, reset, instance, target) {
+    if (reset === "all" && !(await confirmReset(target))) {
+      return;
+    }
     const uri = this.getClient()?.code2ProtocolConverter.asUri(document.uri);
     const result = await this.recompile([uri], reset, instance);
     if (result?.instances.length) {
@@ -186,14 +203,15 @@ class LiveStatus {
   show(live) {
     const { text, tooltip } = describe(live);
     this.item.text = text;
-    this.item.tooltip = `${tooltip}\nClick for options.`;
+    this.item.tooltip = tooltip;
     this.item.accessibilityInformation = { label: `JSFX+: ${tooltip}`, role: "button" };
     this.item.show();
   }
 
-  async showMenu() {
+  /** For the current document by default */
+  async showMenu(target) {
     this.document = findDocument(this.document);
-    const { document } = this;
+    const document = target ?? this.document;
     if (!document) {
       vscode.window.showInformationMessage("Open a JSFX file first.");
       return;
@@ -205,7 +223,8 @@ class LiveStatus {
       return this.menuItems(document, live);
     });
     const choice = await vscode.window.showQuickPick(items, {
-      title: "JSFX+",
+      title: "JSFX+ Options",
+      matchOnDescription: true,
       placeHolder: "Choose the instance to watch, or an option",
     });
     try {
@@ -216,67 +235,65 @@ class LiveStatus {
     await this.refresh();
   }
 
+  /** All the items are on one line, without icons before their label, so that they are aligned */
   menuItems(document, live) {
     const separator = (label) => ({ label, kind: vscode.QuickPickItemKind.Separator });
     const items = [];
     if (live?.instances.length) {
-      const select = (instance) => async () => {
-        const client = this.getClient();
-        await client?.sendNotification("jsfx-lint/selectLiveInstance", {
-          uri: client.code2ProtocolConverter.asUri(document.uri),
-          instance,
-        });
-      };
-      const current = (isCurrent) => (isCurrent ? "$(check) " : "");
+      const current = (isCurrent) => (isCurrent ? " $(check)" : "");
       const isAll = !live.instances.some(({ isSelected }) => isSelected);
       items.push(
         separator(`Instances of ${fileName(document)}`),
-        { label: `${current(isAll)}All instances`, run: select(null) },
+        { label: `All instances${current(isAll)}`, run: () => this.select(document, null) },
         ...live.instances.map(({ instance, label, name, project, lastError, isSelected }) => ({
-          label: current(isSelected) + withoutIcons(label),
-          description: withoutIcons([name, project].filter(Boolean).join(" — ")),
-          detail: lastError ? `$(error) ${withoutIcons(lastError)}` : undefined,
-          run: select(instance),
+          label: withoutIcons(label) + current(isSelected),
+          description:
+            withoutIcons([name, project].filter(Boolean).join(" — ")) +
+            (lastError ? ` $(error) ${withoutIcons(lastError)}` : ""),
+          run: () => this.select(document, instance),
         })),
         ...this.recompileItems(document, live),
       );
     }
     items.push(separator("Options"));
     if (live) {
-      items.push({
-        label: "$(refresh) Refresh",
-        // Otherwise, the item explains why there is nothing to choose
-        detail: live.instances.length ? undefined : describe(live).tooltip,
-        run: () => this.showMenu(),
-      });
+      items.push(
+        {
+          label: "Show JSFX+ Panel",
+          description: "Instances, watchlist, memory and REPL",
+          run: () => vscode.commands.executeCommand("jsfx-lint.showLiveViews"),
+        },
+        {
+          label: "Refresh",
+          // Otherwise, the item explains why there is nothing to choose
+          description: describe(live).summary,
+          run: () => this.showMenu(document),
+        },
+      );
     }
     const isOn = isEnabled();
+    items.push({
+      label: isOn ? "Turn Off Live Values" : "Turn On Live Values",
+      description: isOn
+        ? "REAPER stops listening for connections, even from other editors"
+        : "REAPER listens for connections from this computer",
+      run: () =>
+        vscode.workspace
+          .getConfiguration()
+          .update(LIVE_VALUES_SETTING, !isOn, vscode.ConfigurationTarget.Global),
+    });
+    // There is no log without a server
+    if (this.getClient()) {
+      items.push({ label: "Show Log", run: () => this.getClient()?.outputChannel.show() });
+    }
     items.push(
+      { label: "Restart Language Server", run: () => this.restart() },
       {
-        label: isOn ? "$(debug-disconnect) Turn Off Live Values" : "$(plug) Turn On Live Values",
-        detail: isOn
-          ? "REAPER stops listening for connections, including the ones of other editors"
-          : "REAPER listens for connections from this computer, within a few seconds",
-        run: () =>
-          vscode.workspace
-            .getConfiguration()
-            .update(LIVE_VALUES_SETTING, !isOn, vscode.ConfigurationTarget.Global),
-      },
-      {
-        label: "$(output) Show Log",
-        run: () => this.getClient()?.outputChannel.show(),
-      },
-      {
-        label: "$(debug-restart) Restart Language Server",
-        run: () => this.restart(),
-      },
-      {
-        label: "$(gear) Open Settings",
+        label: "Open Settings",
         run: () => vscode.commands.executeCommand("workbench.action.openSettings", "jsfx-lint"),
       },
     );
-    // There is no log without a server
-    return this.getClient() ? items : items.filter(({ label }) => label !== "$(output) Show Log");
+    return items;
   }
 
   /** For the selected instance, or else all of them */
@@ -284,46 +301,49 @@ class LiveStatus {
     const selected = live.instances.find(({ isSelected }) => isSelected);
     const target = selected ? selected.label : countInstances(live.instances.length);
     const recompile = (reset) => () =>
-      this.recompileManually(document, reset, selected?.instance ?? null);
-    const notes = document.isDirty ? ", without the unsaved changes" : "";
+      this.recompileManually(document, reset, selected?.instance ?? null, target);
+    const notes = document.isDirty ? " (without unsaved changes)" : "";
     const items = [
-      { label: withoutIcons(`Recompile ${target}`), kind: vscode.QuickPickItemKind.Separator },
       {
-        label: "$(sync) Recompile",
-        detail: `Same as saving in the IDE of REAPER${notes}`,
+        label: withoutIcons(`Recompile ${target}${notes}`),
+        kind: vscode.QuickPickItemKind.Separator,
+      },
+      {
+        label: "Recompile",
+        description: "Same as saving in the IDE of REAPER",
         run: recompile("none"),
       },
       {
-        label: "$(clear-all) Recompile and Clear Variables",
-        detail: `Also clears the memory and runs @init again, but keeps the sliders${notes}`,
+        label: "Recompile and Clear Variables",
+        description: "Also clears the memory and runs @init again",
         run: recompile("variables"),
       },
       {
-        label: "$(discard) Recompile and Reset Everything",
-        detail: `Also resets the sliders and the config: options, which changes the project${notes}`,
-        run: async () => {
-          const reset = "Reset";
-          const choice = await vscode.window.showWarningMessage(
-            `Reset the sliders, config: options, variables and memory of ${target}?`,
-            { modal: true, detail: "This changes the project that is open in REAPER." },
-            reset,
-          );
-          if (choice === reset) {
-            await recompile("all")();
-          }
-        },
+        label: "Recompile and Reset Everything",
+        description: "Also resets the sliders and config: options",
+        run: recompile("all"),
       },
     ];
     const failed = findError(live);
     if (failed?.errorLocation) {
       items.push({
-        label: `$(error) ${GO_TO_ERROR}`,
-        detail: withoutIcons(failed.lastError),
+        label: GO_TO_ERROR,
+        description: withoutIcons(failed.lastError),
         run: () => this.goToError(failed.errorLocation),
       });
     }
     return items;
   }
+}
+
+async function confirmReset(target) {
+  const reset = "Reset";
+  const choice = await vscode.window.showWarningMessage(
+    `Reset the sliders, config: options, variables and memory of ${target}?`,
+    { modal: true, detail: "This changes the project that is open in REAPER." },
+    reset,
+  );
+  return choice === reset;
 }
 
 /**
@@ -341,27 +361,29 @@ function findDocument(previous) {
   return visible.find((document) => document === previous && isJsfx(document));
 }
 
-/** `live` is the response of the server, see `LiveStatus.list` */
+/**
+ * `live` is the response of the server, see `LiveStatus.list`. `summary` is a short explanation, if it's connected to nothing.
+ */
 function describe(live) {
   if (live === undefined) {
-    return { text: "$(error) JSFX+", tooltip: "The language server is not responding." };
+    return { text: "$(error) JSFX+", tooltip: "Language server not responding" };
   }
   if (live === null) {
-    return { text: "$(circle-slash) JSFX+", tooltip: "Live values are turned off." };
+    return { text: "$(circle-slash) JSFX+", tooltip: "Live values are off" };
   }
   if (!live.isConnected) {
     return {
       text: "$(debug-disconnect) JSFX+",
-      tooltip:
-        "Not connected. REAPER must be running with JSFX+ enabled, without any dialog open. " +
-        "It can take a few seconds after live values are turned on.",
+      summary: "Not connected: REAPER is closed, blocked by a dialog, or without JSFX+",
+      tooltip: "Not connected to REAPER",
     };
   }
   const { instances } = live;
   if (!instances.length) {
     return {
       text: "$(plug) JSFX+",
-      tooltip: "Connected. This file is not used by any effect in REAPER.",
+      summary: "This file is not running in REAPER",
+      tooltip: "This file is not running in REAPER",
     };
   }
   const selected = instances.find(({ isSelected }) => isSelected);
@@ -370,8 +392,8 @@ function describe(live) {
   const text = selected ? withoutIcons(shorten(selected.label)) : count;
   const lines = [
     selected
-      ? `Connected. Watching ${[selected.label, selected.project].filter(Boolean).join(" — ")} (${count} in total).`
-      : `Connected. Watching all instances (${instances.length}).`,
+      ? [selected.label, selected.project].filter(Boolean).join(" — ")
+      : `${count} in REAPER`,
   ];
   if (failed) {
     lines.push(`Error in ${failed.label}: ${failed.lastError}`);
@@ -416,4 +438,16 @@ function isEnabled() {
   return vscode.workspace.getConfiguration().get(LIVE_VALUES_SETTING) === true;
 }
 
-module.exports = { LIVE_VALUES_SETTING, LiveStatus };
+module.exports = {
+  LIVE_VALUES_SETTING,
+  LiveStatus,
+  POLL_DELAY,
+  countInstances,
+  describe,
+  findDocument,
+  findError,
+  isEnabled,
+  shorten,
+  showError,
+  withoutIcons,
+};

@@ -4,6 +4,8 @@ const path = require("node:path");
 const vscode = require("vscode");
 const { DocumentColorRequest, LanguageClient } = require("vscode-languageclient/node");
 const { LIVE_VALUES_SETTING, LiveStatus } = require("./live");
+const { LiveTransport } = require("./live_transport");
+const { LiveViews } = require("./live_views");
 
 const PATH_SETTING = "jsfx-lint.path";
 const LINTS_SETTING = "jsfx-lint.lints";
@@ -29,6 +31,8 @@ let isStartRequested = false;
 let bundledBinary;
 /** @type {LiveStatus | undefined} */
 let liveStatus;
+/** @type {LiveTransport | undefined} */
+let liveTransport;
 /** URIs of the open documents whose language was detected, to let users change it back */
 const detected = new Set();
 /** Starts and stops are queued, so that two servers never run at the same time */
@@ -60,8 +64,26 @@ exports.activate = (context) => {
     () => queue,
     restart,
   );
+  const liveViews = new LiveViews(
+    context.extensionUri,
+    () => client,
+    () => queue,
+    liveStatus,
+  );
+  liveTransport = new LiveTransport(
+    () => client,
+    () => queue,
+    liveViews,
+  );
   context.subscriptions.push(
     liveStatus,
+    liveViews,
+    liveTransport,
+    liveStatus.onDidSelect(() => {
+      liveViews.refresh();
+      // It may be in another project
+      liveTransport.refresh();
+    }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(PATH_SETTING) && isStartRequested) {
         restart();
@@ -74,6 +96,7 @@ exports.activate = (context) => {
       }
       if (event.affectsConfiguration(LIVE_VALUES_SETTING)) {
         liveStatus.refresh();
+        liveTransport.refresh();
       }
       if (event.affectsConfiguration("editor.colorDecorators")) {
         showComputedColors();
@@ -101,6 +124,7 @@ exports.activate = (context) => {
   );
   vscode.workspace.textDocuments.forEach(onOpen);
   liveStatus.refresh();
+  liveTransport.refresh();
   return queue;
 };
 

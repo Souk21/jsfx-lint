@@ -200,6 +200,17 @@ fn handle_messages(
                     live.recompile(request);
                     continue;
                 }
+                if request.method == live::TRANSPORT {
+                    live.transport(request);
+                    continue;
+                }
+                if matches!(
+                    request.method.as_str(),
+                    live::VARIABLES | live::MEMORY | live::EVALUATE
+                ) {
+                    live.inspect(request);
+                    continue;
+                }
                 if matches!(
                     request.method.as_str(),
                     InlayHintRequest::METHOD | DocumentColor::METHOD

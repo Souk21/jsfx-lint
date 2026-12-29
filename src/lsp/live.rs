@@ -22,6 +22,14 @@ use super::members::names_on_objects;
 use super::symbol::{Document, Symbol};
 use super::{file_path, file_uri};
 use crate::file::File;
+use crate::get_builtin_vars;
+
+mod expression;
+mod inspect;
+mod transport;
+
+pub use inspect::{EVALUATE, MEMORY, VARIABLES};
+pub use transport::TRANSPORT;
 
 /// Requests are answered without the values after this long
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -85,7 +93,28 @@ enum Job {
         id: RequestId,
         params: RecompileParams,
     },
+    Inspect {
+        id: RequestId,
+        path: Option<PathBuf>,
+        query: inspect::Query,
+    },
+    Transport {
+        id: RequestId,
+        path: Option<PathBuf>,
+        query: transport::TransportQuery,
+    },
     Disconnect,
+}
+
+impl Job {
+    /// Whether the client sends it regularly, instead of when the user needs it
+    const fn is_background(&self) -> bool {
+        match self {
+            Self::Instances { is_background, .. } => *is_background,
+            Self::Transport { query, .. } => query.is_background,
+            _ => false,
+        }
+    }
 }
 
 struct RecompileParams {
@@ -146,6 +175,7 @@ impl Live {
                     servers: Servers::new(folder),
                     selected: HashSet::new(),
                     last_used: None,
+                    builtins: get_builtin_vars().into_keys().collect(),
                     client,
                 }
                 .run(&received_jobs);
@@ -255,6 +285,8 @@ struct LiveThread {
     selected: HashSet<InstanceId>,
     /// Last request that was not in the background
     last_used: Option<Instant>,
+    /// Names of the builtin variables
+    builtins: HashSet<String>,
     client: crossbeam_channel::Sender<Message>,
 }
 
@@ -271,13 +303,7 @@ impl LiveThread {
     }
 
     fn handle(&mut self, job: Job, deadline: Instant) {
-        let is_background = matches!(
-            job,
-            Job::Instances {
-                is_background: true,
-                ..
-            }
-        );
+        let is_background = job.is_background();
         if !is_background {
             self.last_used = Some(Instant::now());
         }
@@ -317,6 +343,14 @@ impl LiveThread {
                 let response = self.recompile(&params);
                 let _ = self.client.send(Response::new_ok(id, response).into());
             }
+            Job::Inspect { id, path, query } => {
+                let response = self.inspect(path.as_slice(), &query, deadline);
+                let _ = self.client.send(Response::new_ok(id, response).into());
+            }
+            Job::Transport { id, path, query } => {
+                let response = self.transport(path.as_ref(), &query, deadline);
+                let _ = self.client.send(Response::new_ok(id, response).into());
+            }
             Job::Disconnect => self.servers.disconnect(),
         }
         // These requests are too frequent for the timeout of `run`
@@ -338,25 +372,34 @@ impl LiveThread {
         (count, using_files(found.into_iter().flatten(), paths))
     }
 
+    /// The one that is used by the requests about a single instance: the selected one, or else the first one
+    fn watched<'a>(&self, instances: &'a [Instance]) -> Option<&'a Instance> {
+        let mut all = instances.iter();
+        let selected = all.find(|instance| self.selected.contains(&instance.id));
+        selected.or_else(|| instances.first())
+    }
+
     fn list(&mut self, paths: &[PathBuf], deadline: Instant) -> Value {
         let (server_count, instances) = self.instances(paths, deadline);
         let instances: Vec<_> = instances
             .iter()
-            .map(|instance| {
-                json!({
-                    "instance": instance.id.to_json(),
-                    "label": instance.label(),
-                    "name": instance.name,
-                    "project": instance.project_name(),
-                    "lastError": instance.last_error,
-                    "errorLocation": instance.last_error.as_deref().and_then(|error| {
-                        error_location(error, instance.last_error_file.as_deref())
-                    }),
-                    "isSelected": self.selected.contains(&instance.id),
-                })
-            })
+            .map(|instance| self.describe(instance))
             .collect();
         json!({"isConnected": server_count > 0, "instances": instances})
+    }
+
+    fn describe(&self, instance: &Instance) -> Value {
+        json!({
+            "instance": instance.id.to_json(),
+            "label": instance.label(),
+            "name": instance.name,
+            "project": instance.project_name(),
+            "lastError": instance.last_error,
+            "errorLocation": instance.last_error.as_deref().and_then(|error| {
+                error_location(error, instance.last_error_file.as_deref())
+            }),
+            "isSelected": self.selected.contains(&instance.id),
+        })
     }
 
     fn recompile(&mut self, params: &RecompileParams) -> Value {
@@ -527,12 +570,17 @@ impl Instance {
 
     fn project_name(&self) -> Option<String> {
         let (number, path) = self.project.as_ref()?;
-        let name = path.as_ref().and_then(|path| Path::new(path).file_stem());
-        Some(name.map_or_else(
-            || format!("Unsaved project {number}"),
-            |name| name.to_string_lossy().into_owned(),
-        ))
+        Some(project_name(*number, path.as_deref()))
     }
+}
+
+/// `path` is `None` if the project is not saved
+fn project_name(number: u64, path: Option<&str>) -> String {
+    let name = path.and_then(|path| Path::new(path).file_stem());
+    name.map_or_else(
+        || format!("Unsaved project {number}"),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 fn find_instances(connection: &mut Connection, deadline: Instant) -> io::Result<Vec<Instance>> {
