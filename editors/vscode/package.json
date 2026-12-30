@@ -608,6 +608,16 @@
                             "default": "warning",
                             "markdownDescription": "`sliderN` variable with `N` greater than 256 or `N` equal to 0."
                         },
+                        "loop_as_condition": {
+                            "enum": [
+                                "error",
+                                "warning",
+                                "style",
+                                "silent"
+                            ],
+                            "default": "warning",
+                            "markdownDescription": "Loop used as a condition, e.g. `while (a) ? (b)`: `b` is not its body."
+                        },
                         "loop_as_r_value": {
                             "enum": [
                                 "error",
@@ -657,6 +667,16 @@
                             ],
                             "default": "warning",
                             "markdownDescription": "Argument is always overwritten before being read. It might be a `local()`."
+                        },
+                        "overwritten_memory_write": {
+                            "enum": [
+                                "error",
+                                "warning",
+                                "style",
+                                "silent"
+                            ],
+                            "default": "warning",
+                            "markdownDescription": "Memory that is written twice at the same address, without being read in between."
                         },
                         "param_count": {
                             "enum": [
@@ -737,6 +757,16 @@
                             ],
                             "default": "warning",
                             "markdownDescription": "Slider that are bound to a variable can't be accessed using sliderN variables."
+                        },
+                        "shift_out_of_range": {
+                            "enum": [
+                                "error",
+                                "warning",
+                                "style",
+                                "silent"
+                            ],
+                            "default": "warning",
+                            "markdownDescription": "Shift by a constant that is not between 0 and 31."
                         },
                         "slider_invalid_identifier": {
                             "enum": [
@@ -837,6 +867,16 @@
                             ],
                             "default": "error",
                             "markdownDescription": "Function is defined with too many parameters. Maximum is 40."
+                        },
+                        "unchanged_slider_notified": {
+                            "enum": [
+                                "error",
+                                "warning",
+                                "style",
+                                "silent"
+                            ],
+                            "default": "warning",
+                            "markdownDescription": "`sliderchange()` or `slider_automate()` with the mask of sliders that the effect never modifies."
                         },
                         "unknown_function": {
                             "enum": [

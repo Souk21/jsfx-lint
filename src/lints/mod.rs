@@ -9,19 +9,23 @@ pub mod inaccessible_global;
 pub mod incompatible_contexts;
 pub mod inconsistent_casing;
 pub mod invalid_lhs_assignment;
+pub mod loop_as_condition;
 pub mod loop_as_r_value;
 pub mod mixed_and_or;
 pub mod object_instance_unused;
 pub mod overwriting_arg;
+pub mod overwritten_memory_write;
 pub mod ref_arg_in_incompatible_mod;
 pub mod sample_section_without_audio_io;
 pub mod shadowed_args;
+pub mod shift_out_of_range;
 pub mod slider_out_of_range;
 pub mod sliders;
 pub mod sprintf_args;
 pub mod string_arg_in_local_mod;
 pub mod string_handle_comparison;
 pub mod too_many_params;
+pub mod unchanged_slider_notified;
 pub mod unknown_function;
 pub mod unknown_option;
 pub mod unnecessary_comma;
@@ -55,19 +59,23 @@ pub fn get() -> Vec<Lint> {
         incompatible_contexts::lint,
         inconsistent_casing::lint,
         invalid_lhs_assignment::lint,
+        loop_as_condition::lint,
         loop_as_r_value::lint,
         mixed_and_or::lint,
+        overwritten_memory_write::lint,
         overwriting_arg::lint,
         ref_arg_in_incompatible_mod::lint,
         object_instance_unused::lint,
         sample_section_without_audio_io::lint,
         shadowed_args::lint,
+        shift_out_of_range::lint,
         slider_out_of_range::lint,
         sliders::lint,
         sprintf_args::lint,
         string_arg_in_local_mod::lint,
         string_handle_comparison::lint,
         too_many_params::lint,
+        unchanged_slider_notified::lint,
         unknown_function::lint,
         unknown_option::lint,
         unnecessary_comma::lint,

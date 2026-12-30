@@ -1,6 +1,8 @@
 //! Results of the operators on known values, as computed by EEL2.
 //! Functions return `None` if the result is not a finite number, or if it depends on the platform.
 
+use crate::ast::Ast;
+use crate::located_ast::LocatedAst;
 use crate::operators::{
     AndOrOperator, BinaryOperator, CmpOperator, LogicalAndOrOperator, ModShiftOperator,
     UnaryOperator,
@@ -145,6 +147,33 @@ pub fn and_or(operator: &AndOrOperator, lhs: f64, rhs: f64) -> Option<f64> {
         AndOrOperator::Or => lhs | rhs,
         AndOrOperator::Xor => lhs ^ rhs,
     } as f64)
+}
+
+/// Value of an expression made only of numbers, e.g. `2 ^ 3`. Doesn't look at the variables.
+pub fn literal_value(node: &LocatedAst) -> Option<f64> {
+    let (operator, lhs, rhs) = match &node.ast {
+        Ast::Number(number) => return parse_number(number),
+        Ast::Compound { expressions, .. } => {
+            let [expression] = expressions.as_slice() else {
+                return None;
+            };
+            return literal_value(expression);
+        }
+        Ast::Unary { operator, operand } => {
+            return Some(unary(operator, literal_value(operand)?));
+        }
+        Ast::Add { lhs, rhs } => (BinaryOperator::Add, lhs, rhs),
+        Ast::Sub { lhs, rhs } => (BinaryOperator::Sub, lhs, rhs),
+        Ast::Mul { lhs, rhs } => (BinaryOperator::Mul, lhs, rhs),
+        Ast::Div { lhs, rhs } => (BinaryOperator::Div, lhs, rhs),
+        Ast::Pow { lhs, rhs } => (BinaryOperator::Pow, lhs, rhs),
+        Ast::ModShift { operator, lhs, rhs } => {
+            (BinaryOperator::ModShift(operator.clone()), lhs, rhs)
+        }
+        Ast::AndOr { operator, lhs, rhs } => (BinaryOperator::AndOr(operator.clone()), lhs, rhs),
+        _ => return None,
+    };
+    binary(&operator, literal_value(lhs)?, literal_value(rhs)?)
 }
 
 pub fn binary(operator: &BinaryOperator, lhs: f64, rhs: f64) -> Option<f64> {

@@ -21,11 +21,13 @@
   - [inconsistent\_casing](#inconsistent_casing)
   - [invalid\_lhs\_assignment](#invalid_lhs_assignment)
   - [looks\_like\_slider\_n](#looks_like_slider_n)
+  - [loop\_as\_condition](#loop_as_condition)
   - [loop\_as\_r\_value](#loop_as_r_value)
   - [malformed\_filename](#malformed_filename)
   - [mixed\_and\_or](#mixed_and_or)
   - [object\_access\_unused](#object_access_unused)
   - [overwriting\_arg](#overwriting_arg)
+  - [overwritten\_memory\_write](#overwritten_memory_write)
   - [param\_count](#param_count)
   - [parse\_error](#parse_error)
   - [partially\_shadowed\_argument](#partially_shadowed_argument)
@@ -34,6 +36,7 @@
   - [ref\_arg\_in\_incompatible\_modifier](#ref_arg_in_incompatible_modifier)
   - [sample\_section\_without\_audio\_io](#sample_section_without_audio_io)
   - [shadowed\_slider\_n](#shadowed_slider_n)
+  - [shift\_out\_of\_range](#shift_out_of_range)
   - [slider\_invalid\_identifier](#slider_invalid_identifier)
   - [slider\_labels](#slider_labels)
   - [slider\_out\_of\_range](#slider_out_of_range)
@@ -44,6 +47,7 @@
   - [string\_arg\_in\_local\_mod](#string_arg_in_local_mod)
   - [string\_handle\_comparison](#string_handle_comparison)
   - [too\_many\_params](#too_many_params)
+  - [unchanged\_slider\_notified](#unchanged_slider_notified)
   - [unknown\_function](#unknown_function)
   - [unknown\_option](#unknown_option)
   - [unknown\_section](#unknown_section)
@@ -294,6 +298,19 @@ a = slider0;
 a = slider257;
 ```
 
+## loop_as_condition
+
+Default severity: `warning`
+
+A `while` or `loop` used as a condition. This is usually a `?` between a `while` and its body. The `while` then has no body, so it only evaluates its condition, until it's false or the maximum number of iterations is reached. What follows runs once at most.
+
+```
+while (i < 10) ? (
+  i += 1;
+);
+// Should be: while (i < 10) ( i += 1; );
+```
+
 ## loop_as_r_value
 
 Default severity: `warning`
@@ -376,6 +393,21 @@ function foo(a) (
   a < 0 ? a = 0;
   a;
 );
+```
+
+## overwritten_memory_write
+
+Default severity: `warning`
+
+Memory that is written, then written again at the same address without being read in between, so the first value is lost. The address can be written in different ways, e.g. if two buffers start at the same place.
+
+This only looks at consecutive statements, and nothing is reported if the first value could be read.
+
+```
+left = 0;
+right = 0; // Same buffer as `left`
+left[0] = 1;
+right[0] = 2; // Overwrites `left[0]`
 ```
 
 ## param_count
@@ -461,6 +493,16 @@ Sliders that are bound to a variable can't be accessed using sliderN variables.
 slider1:foo=0<0,1,1>Foo
 @init
 slider1 = 2; // Will not set slider1 to 2
+```
+
+## shift_out_of_range
+
+Default severity: `warning`
+
+Shift by a constant that is negative or greater than 31. Shifts are on 32-bit integers, so the result is not defined.
+
+```
+flags = 1 << 40;
 ```
 
 ## slider_invalid_identifier
@@ -577,6 +619,17 @@ A function is defined with too many parameters. The maximum is 40.
 
 ```
 function foo(p1, p2, ... p42, p43) (0);
+```
+
+## unchanged_slider_notified
+
+Default severity: `warning`
+
+`sliderchange()` or `slider_automate()` called with the mask of sliders that the effect never modifies. Functions that are never called are ignored. The mask of `sliderN` is `2 ^ (N - 1)`. The slider variable can also be used instead of a mask.
+
+```
+slider8 = 1;
+sliderchange(64); // This is slider7. Should be 128, or slider8.
 ```
 
 ## unknown_function
