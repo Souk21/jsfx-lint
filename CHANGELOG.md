@@ -1,3 +1,8 @@
+## 0.4.0
+
+### Lints
+- Add `loop_as_condition`, `overwritten_memory_write`, `shift_out_of_range` and `unchanged_slider_notified`. They are described in [LINTS.md](docs/LINTS.md).
+
 ## 0.3.0
 
 ### Breaking changes
